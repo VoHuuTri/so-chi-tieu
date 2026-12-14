@@ -6,13 +6,12 @@
 <meta name="robots" content="noindex, nofollow">
 <meta name="referrer" content="no-referrer">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; img-src 'self'; connect-src https://script.google.com https://script.googleusercontent.com; form-action 'none'; base-uri 'none'">
-<meta name="theme-color" content="#f8eabb" media="(prefers-color-scheme: light)">
-<meta name="theme-color" content="#38321d" media="(prefers-color-scheme: dark)">
+<meta name="theme-color" content="#eff6f4">
 <title>Sổ chi tiêu</title>
 <link rel="icon" href="icon.svg" type="image/svg+xml">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Be+Vietnam+Pro:wght@400;600&family=MuseoModerno:wght@600;700&display=swap">
-<link rel="stylesheet" href="style.css">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Be+Vietnam+Pro:wght@400;500;600&display=swap">
+<link rel="stylesheet" href="style.css?v=2">
 </head>
 <body>
 <header>
@@ -20,13 +19,12 @@
   <nav id="nav" aria-label="Các trang" hidden>
     <a href="#ngay">Ngày</a><a href="#lich">Lịch</a><a href="#tien">Tiền &amp; nợ</a><a href="#su-kien">Sự kiện</a>
   </nav>
-  <button id="sync" class="quiet" hidden>Tải lại</button>
-  <button id="open-settings" class="quiet" hidden>Cài đặt</button>
+  <div class="tools"><button id="sync" class="quiet" hidden>Tải lại</button><button id="open-settings" class="quiet" hidden>Cài đặt</button></div>
 </header>
 
 <main>
-  <section id="v-setup" class="band hero" hidden>
-    <form id="setup" class="paper" novalidate>
+  <section id="v-setup" class="page" hidden>
+    <form id="setup" class="cd" novalidate>
       <h1>Kết nối với Google Sheet</h1>
       <p>Trang này không chứa số liệu nào. Dán địa chỉ ứng dụng web và khóa lấy từ Apps Script, chúng chỉ được lưu trên máy này.</p>
       <label for="su-url">Địa chỉ ứng dụng web</label>
@@ -38,10 +36,13 @@
     </form>
   </section>
 
-  <section id="v-ngay" hidden>
-    <div class="band hero">
-      <div id="day"></div>
-      <form id="entry" class="paper" novalidate>
+  <section id="v-ngay" class="page" hidden>
+    <div id="strip" class="cd"></div>
+    <div class="g3">
+      <div id="day" class="cd"></div>
+      <div id="next" class="cd"></div>
+      <form id="entry" class="cd" aria-labelledby="entry-title" novalidate>
+        <div class="head"><h2 id="entry-title">Ghi khoản mới</h2><button type="button" id="entry-close" class="quiet">Đóng</button></div>
         <div class="seg" role="radiogroup" aria-label="Loại giao dịch">
           <label><input type="radio" name="kind" value="spend" checked><span>Chi</span></label>
           <label><input type="radio" name="kind" value="income"><span>Thu</span></label>
@@ -58,17 +59,18 @@
         <button class="main" id="entry-go">Ghi vào sổ</button>
       </form>
     </div>
-    <div class="band" id="day-more"></div>
+    <button id="open-entry" class="main">Ghi khoản mới</button>
+    <div id="shade"></div>
   </section>
 
-  <section id="v-lich" class="band" hidden></section>
-  <section id="v-tien" hidden></section>
-  <section id="v-su-kien" class="band" hidden></section>
+  <section id="v-lich" class="page" hidden></section>
+  <section id="v-tien" class="page" hidden></section>
+  <section id="v-su-kien" class="page" hidden></section>
 </main>
 
 <dialog id="dlg"></dialog>
 <div id="toast" role="status" hidden></div>
-<noscript><p class="band">Trang này cần bật JavaScript.</p></noscript>
-<script src="app.js"></script>
+<noscript><p class="page">Trang này cần bật JavaScript.</p></noscript>
+<script src="app.js?v=2"></script>
 </body>
 </html>

@@ -132,6 +132,8 @@
     for (const x of ['nav', 'sync', 'open-settings']) $(x).hidden = false;
     const t = tab();
     for (const v of VIEWS) $('v-' + v).hidden = v !== t;
+    document.body.classList.toggle('day', t === 'ngay');
+    if (t !== 'ngay') document.body.classList.remove('sheet');
     for (const a of $('nav').children) a.hash === '#' + t ? a.setAttribute('aria-current', 'page') : a.removeAttribute('aria-current');
     ({ ngay: () => renderDay(slide), lich: renderCal, tien: renderMoney, 'su-kien': renderEvents })[t]();
   }
@@ -139,33 +141,40 @@
   function goDay(iso, slide) { if (dayOf(iso)) { date = iso; month = dayOf(iso).month; render(slide); } }
 
   /* ---------- Ngày ---------- */
+  /** Chi sinh hoạt của một ngày, không tính ví tháng và sự kiện */
+  const livingOf = ({ raw: r }) => total(r.mb) + total(r.momo) + total(r.cash) - total(r.monthly) - total(r.eventAmt);
+  const dues = (d) => String(d.dueText || '').split(';').map((x) => x.trim()).filter(Boolean);
+  let stripAt = '';
+
+  function renderStrip() {
+    const days = data.days.filter((d) => d.month === month), old = $('strip').querySelector('.tl'), keep = old && stripAt === date + month ? old.scrollLeft : null;
+    const top = Math.max(1, ...days.map((d) => Math.max(d.budget, livingOf(d))));
+    $('strip').innerHTML = `<div class="head"><h2>${esc(data.months[month].name)}</h2><div class="pager">
+        ${(date === data.today && month === dayOf(date).month) || !dayOf(data.today) ? '' : '<button class="quiet" data-today>Về hôm nay</button>'}
+        <button class="arrow" data-month="${month - 1}" aria-label="Tháng trước" ${month ? '' : 'disabled'}>←</button>
+        <button class="arrow" data-month="${month + 1}" aria-label="Tháng sau" ${month < data.months.length - 1 ? '' : 'disabled'}>→</button></div></div>
+      <div class="tl">${days.map((d) => {
+        const past = d.date <= data.today || d.spent != null, v = livingOf(d), bad = past && v > d.budget;
+        const h = past ? v / top * 100 : d.due ? 100 : d.budget / top * 100;
+        const cls = [d.date === data.today && 'now', past ? bad && 'bad' : d.due ? 'topay' : 'plan'].filter(Boolean).join(' ');
+        const label = `${dayName(d.date)}: ${past ? 'đã tiêu ' + vnd(v) : 'ngân sách ' + vnd(d.budget)}${bad ? ', vượt ngân sách' : ''}${d.due ? ', phải trả ' + vnd(d.due) : ''}`;
+        return `<button data-go="${d.date}" class="${cls}" aria-pressed="${d.date === date}" aria-label="${esc(label)}" title="${esc(label)}"><span><i style="height:${h}%"></i></span>${+d.date.slice(8)}<em>${DOW[dow(d.date)]}</em></button>`;
+      }).join('')}</div>
+      <div class="key"><span><i style="--k:var(--acc)"></i>Hôm nay</span><span><i style="--k:var(--main)"></i>Đã tiêu</span><span><i style="--k:var(--soft)"></i>Ngân sách</span><span><i style="--k:var(--sand)"></i>Ngày phải trả tiền</span>${days.some((d) => livingOf(d) > d.budget) ? '<span><i style="--k:#dcb3aa"></i>Vượt ngân sách</span>' : ''}</div>`;
+    const tl = $('strip').querySelector('.tl'), on = tl.querySelector('[aria-pressed=true]');
+    if (keep != null) tl.scrollLeft = keep;
+    const seen = !on || (on.offsetLeft >= tl.scrollLeft && on.offsetLeft + on.offsetWidth <= tl.scrollLeft + tl.clientWidth);
+    if (on && (keep == null || !seen)) tl.scrollLeft = on.offsetLeft - (tl.clientWidth - on.offsetWidth) / 2;
+    stripAt = date + month;
+  }
+
   function renderDay(slide) {
-    const d = dayOf(date), i = data.days.indexOf(d), r = d.raw, isToday = date === data.today;
-    const living = total(r.mb) + total(r.momo) + total(r.cash) - total(r.monthly) - total(r.eventAmt);
+    renderStrip();
+    const d = dayOf(date), i = data.days.indexOf(d), r = d.raw, isToday = date === data.today, living = livingOf(d), m = data.months[d.month];
     // Hôm nay lấy số của sheet, vì sheet trừ cả phần đã vượt những ngày trước
     const limit = isToday ? data.money.maxToday : d.budget;
     const left = isToday ? data.money.leftToday : d.budget - living;
-    const word = date < data.today ? (left < 0 ? 'Đã vượt ngân sách' : 'Còn dư') : left < 0 ? 'Đã vượt' : isToday ? 'Hôm nay còn được tiêu' : 'Được tiêu';
-    $('day').innerHTML = `
-      <div class="pager">
-        <button class="arrow" data-day="${i - 1}" aria-label="Ngày trước" ${i ? '' : 'disabled'}>←</button>
-        <h1>${esc(dayName(date))}${isToday ? ' · hôm nay' : ''}</h1>
-        <button class="arrow" data-day="${i + 1}" aria-label="Ngày sau" ${i < data.days.length - 1 ? '' : 'disabled'}>→</button>
-      </div>
-      <div class="${slide ? 'slide-' + slide : ''}">
-        <p class="lead">${word}</p>
-        <p class="big ${left < 0 ? 'red' : ''}">${num(Math.abs(left))}<small>đ</small></p>
-        <div class="bar"><i class="${left < 0 ? 'over' : ''}" style="width:${limit > 0 ? Math.min(100, living / limit * 100) : living > 0 ? 100 : 0}%"></i></div>
-        <div class="row" style="margin-top:8px"><span>Đã tiêu ${vnd(living)}</span><span>Ngân sách ${vnd(limit)}</span></div>
-        ${d.due || d.eventPlan || d.incomePlan || d.hint ? `<div class="due">
-          ${d.due ? `<div class="row"><b>Khoản cố định</b><b>${vnd(d.due)}</b></div>${d.dueText ? `<p>${esc(d.dueText)}</p>` : ''}` : ''}
-          ${d.incomePlan ? `<div class="row"><b>Thu nhập dự kiến</b><b>${vnd(d.incomePlan)}</b></div>` : ''}
-          ${d.eventPlan ? `<div class="row"><b>Sự kiện dự tính</b><b>${vnd(d.eventPlan)}</b></div>` : ''}
-          ${d.hint ? `<p class="soft">${esc(d.hint)}</p>` : ''}</div>` : ''}
-        ${isToday || !dayOf(data.today) ? '' : '<button class="today" data-today>Về hôm nay</button>'}
-      </div>`;
-    $('entry-go').textContent = `Ghi vào ${dayName(date)}`;
-    if (!$('fields').innerHTML) drawFields(); else syncEvents();
+    const word = date < data.today ? (left < 0 ? 'Đã vượt ngân sách' : 'Còn dư') : isToday ? (left < 0 ? 'Hôm nay đã vượt' : 'Hôm nay còn được tiêu') : left < 0 ? 'Đã vượt' : 'Được tiêu';
 
     const rows = [], add = (a, b, c) => rows.push(`<li><span>${esc(a)}${b ? `<small>${esc(b)}</small>` : ''}</span><span>${c}</span></li>`);
     if (total(r.mb)) add('Chi từ MB Bank', '', vnd(total(r.mb)));
@@ -176,16 +185,59 @@
     if (total(r.income)) add('Thu: ' + (r.incomeType || ''), 'Vào ' + (r.incomeTo || ''), '+' + vnd(total(r.income)));
     for (const p of ['pay1', 'pay2']) if (total(r[p])) add('Trả ' + (r[p + 'Type'] || ''), 'Từ ' + (r[p + 'From'] || 'tài khoản ngoài sổ'), vnd(total(r[p])));
     if (total(r.move)) add('Chuyển tiền', `${r.moveFrom} → ${r.moveTo}`, vnd(total(r.move)));
-    const m = data.months[d.month];
-    $('day-more').innerHTML = `<div class="split">
-      <div><div class="head"><h2>Đã ghi trong ngày</h2><button data-edit>Sửa ngày này</button></div>
-        ${rows.length ? `<ul class="list">${rows.join('')}</ul>` : '<p class="soft">Chưa có khoản nào. Ghi khoản đầu tiên ở khung phía trên.</p>'}
-        ${r.note ? `<p style="margin-top:14px">Ghi chú: ${esc(r.note)}</p>` : ''}</div>
-      <div><div class="head" style="min-height:44px"><h2>Tiêu trong ${esc(m.name)}</h2></div>
+
+    $('day').innerHTML = `
+      <div class="head"><h1>${esc(dayName(date))}</h1><div class="pager">
+        <button class="arrow" data-day="${i - 1}" aria-label="Ngày trước" ${i ? '' : 'disabled'}>←</button>
+        <button class="arrow" data-day="${i + 1}" aria-label="Ngày sau" ${i < data.days.length - 1 ? '' : 'disabled'}>→</button></div></div>
+      <div class="${slide ? 'slide-' + slide : ''}">
+        <p class="mute">${word}</p>
+        <p class="big ${left < 0 ? 'red' : ''}">${vnd(Math.abs(left))}</p>
+        <div class="bar" style="margin:6px 0 8px"><i class="${left < 0 ? 'over' : ''}" style="width:${limit > 0 ? Math.min(100, living / limit * 100) : living > 0 ? 100 : 0}%"></i></div>
+        <p class="hint row"><span>Đã tiêu ${vnd(living)}</span><span>Ngân sách ${vnd(limit)}</span></p>
+        ${d.due || d.eventPlan || d.incomePlan ? `<div class="due">
+          ${d.due ? `<div class="row"><span>Phải trả trong ngày</span><b>${vnd(d.due)}</b></div>${dues(d).length ? `<p class="hint">${esc(dues(d).join(', '))}</p>` : ''}` : ''}
+          ${d.incomePlan ? `<div class="row"><span>Thu nhập dự kiến</span><b>+${vnd(d.incomePlan)}</b></div>` : ''}
+          ${d.eventPlan ? `<div class="row"><span>Sự kiện dự tính</span><b>${vnd(d.eventPlan)}</b></div>` : ''}</div>` : ''}
+        ${d.hint ? `<p class="hint" style="margin-top:12px">${esc(d.hint)}</p>` : ''}
+        <div class="part"><div class="head" style="margin:0"><h2>Đã ghi</h2><button data-edit>Sửa ngày này</button></div>
+        ${rows.length ? `<ul class="list">${rows.join('')}</ul>` : '<p class="mute" style="margin-top:8px">Chưa có khoản nào.</p>'}
+        ${r.note ? `<p class="hint" style="margin-top:8px">Ghi chú: ${esc(r.note)}</p>` : ''}</div>
+        <div class="part"><h2>Đã tiêu trong ${esc(m.name)}</h2>
         ${meter('Sinh hoạt', m.living || 0, m.livingPlan)}${m.eventPlan || m.event ? meter('Sự kiện', m.event || 0, m.eventPlan) : ''}
-        ${d.run != null ? `<p style="margin-top:14px">Tính đến hết ngày này, tháng đang ${d.run < 0 ? `<b class="red">vượt ${vnd(-d.run)}</b>` : `<b>dư ${vnd(d.run)}</b>`} so với ngân sách từng ngày.</p>` : ''}</div>
-    </div>`;
+        ${d.run != null ? `<p class="hint">Tính đến hết ${dm(date)}, tháng đang ${d.run < 0 ? `<b class="red">vượt ${vnd(-d.run)}</b>` : `<b>dư ${vnd(d.run)}</b>`} so với ngân sách từng ngày.</p>` : ''}</div>
+      </div>`;
+    renderNext();
+    $('entry-go').textContent = `Ghi vào ${dayName(date)}`;
+    if (!$('fields').innerHTML) drawFields(); else syncEvents();
   }
+
+  /** Khoản phải trả, tiền sẽ nhận và sự kiện gần nhất tính từ hôm nay */
+  function renderNext() {
+    const items = [];
+    for (const x of data.days) {
+      if (x.date < data.today) continue;
+      const list = dues(x);
+      if (x.due) items.push({ date: x.date, k: 'sand', name: list.length > 1 ? `Trả ${list.length} khoản` : list[0] || 'Khoản cố định', sub: list.length > 1 ? list.join(', ') : '', value: vnd(x.due) });
+      if (x.incomePlan) items.push({ date: x.date, k: 'main', name: 'Thu nhập dự kiến', sub: '', value: '+' + vnd(x.incomePlan) });
+    }
+    for (const e of data.events) if (e.to >= data.today) items.push({ date: e.from < data.today ? data.today : e.from, k: 'leaf', name: e.name, sub: `Đến ${dm(e.to)}, dự tính ${vnd(e.plan)}`, value: vnd(Math.max(0, e.plan - e.spent)) });
+    items.sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : 0));
+    const w = data.money;
+    $('next').innerHTML = `<h2>Sắp tới</h2>
+      ${items.slice(0, 4).map((x) => `<button class="nx" data-go="${x.date}"><em style="--k:var(--${x.k})">${dm(x.date)}<small>${DOW[dow(x.date)]}</small></em><span><strong>${esc(x.name)}</strong>${x.sub ? `<small>${esc(x.sub)}</small>` : ''}</span><b>${x.value}</b></button>`).join('') || '<p class="mute" style="margin-top:8px">Không còn khoản nào phía trước.</p>'}
+      <div class="part row" style="margin-top:4px"><span>${w.spare < 0 ? 'Cuối tháng này sẽ thiếu' : 'Cuối tháng này dự kiến dư'}</span><b class="${w.spare < 0 ? 'red' : ''}">${vnd(Math.abs(w.spare))}</b></div>`;
+  }
+
+  /** Trên điện thoại khung nhập là một tấm trượt lên từ dưới */
+  const sheetOpen = () => document.body.classList.contains('sheet');
+  function sheet(open) {
+    document.body.classList.toggle('sheet', open);
+    (open ? $('amount') : $('open-entry')).focus({ preventScroll: true });
+  }
+  $('open-entry').onclick = () => sheet(true);
+  $('entry-close').onclick = $('shade').onclick = () => sheet(false);
+  document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && !$('dlg').open && sheetOpen()) sheet(false); });
 
   const meter = (name, used, plan) => `<div class="debt"><div class="row"><b>${esc(name)}</b><span>${vnd(used)} / ${vnd(plan)}</span></div>
     <div class="bar"><i class="${used > plan ? 'over' : ''}" style="width:${plan > 0 ? Math.min(100, used / plan * 100) : used ? 100 : 0}%"></i></div></div>`;
@@ -261,6 +313,7 @@
       await write(q, `Đã ghi ${vnd(amount)} vào ${dayName(q.date)}`);
       resetEntry();
       if (k === 'pay') drawFields();
+      if (sheetOpen()) sheet(false);
     } catch (x) { err.textContent = x.message; } finally { b.disabled = false; b.textContent = `Ghi vào ${dayName(date)}`; }
   });
 
@@ -318,17 +371,17 @@
   function renderCal() {
     const days = data.days.filter((d) => d.month === month), m = data.months[month];
     const lead = (dow(days[0].date) + 6) % 7;
-    $('v-lich').innerHTML = `<div class="pager" style="max-width:520px;margin:auto">
+    $('v-lich').innerHTML = `<div class="cd"><div class="pager" style="max-width:420px;margin:auto">
         <button class="arrow" data-month="${month - 1}" aria-label="Tháng trước" ${month ? '' : 'disabled'}>←</button>
-        <h1>${esc(m.name)}</h1>
+        <h1 style="flex:1;text-align:center">${esc(m.name)}</h1>
         <button class="arrow" data-month="${month + 1}" aria-label="Tháng sau" ${month < data.months.length - 1 ? '' : 'disabled'}>→</button></div>
       <div class="cal">${['T2', 'T3', 'T4', 'T5', 'T6', 'T7', 'CN'].map((x) => `<b>${x}</b>`).join('')}${'<span></span>'.repeat(lead)}
       ${days.map((d) => {
         const has = d.spent != null, bad = has && d.diff < 0;
         const label = `${dayName(d.date)}: ${has ? 'đã chi ' + vnd(d.spent) : 'ngân sách ' + vnd(d.budget)}${bad ? ', vượt ngân sách' : ''}${d.due ? ', có khoản cố định ' + vnd(d.due) : ''}${d.eventPlan ? ', có sự kiện' : ''}`;
-        return `<button data-open="${d.date}" aria-label="${esc(label)}" class="${has ? 'done' : ''} ${bad ? 'bad' : ''} ${d.date === data.today ? 'now' : ''}"><span>${+d.date.slice(8)}<span class="dots">${d.due ? '<i class="dot"></i>' : ''}${d.eventPlan ? '<i class="dot ev"></i>' : ''}</span></span><span>${short(has ? d.spent : d.budget)}</span></button>`;
+        return `<button data-open="${d.date}" aria-label="${esc(label)}" class="${has ? 'done' : d.due ? 'duo' : ''} ${bad ? 'bad' : ''} ${d.date === data.today ? 'now' : ''}"><span>${+d.date.slice(8)}${d.eventPlan ? '<i class="dot"></i>' : ''}</span><span>${short(has ? d.spent : d.budget)}</span></button>`;
       }).join('')}</div>
-      <div class="key"><span>Ô có màu: số đã chi</span><span>Ô trống: ngân sách</span><span class="red">Đỏ: vượt ngân sách ngày</span><span><i class="dot"></i>Đến hạn khoản cố định</span><span><i class="dot ev"></i>Có sự kiện</span></div>`;
+      <div class="key"><span><i style="--k:var(--soft)"></i>Số đã chi</span><span><i style="--k:var(--sand)"></i>Ngày phải trả tiền</span><span><i class="dot"></i>Có sự kiện</span><span>Ô trống: ngân sách ngày</span><span class="red">Chữ đỏ: vượt ngân sách</span></div></div>`;
   }
 
   /* ---------- Tiền & nợ ---------- */
@@ -336,28 +389,26 @@
     const w = data.money, owe = data.debts.reduce((a, d) => a + d.left, 0), m = data.months[month];
     const top = Math.max(...data.months.map((x) => Math.max(x.debtPlan, x.debt || 0)), 1);
     const free = data.months.find((x) => x.debtPlan <= 0);
-    const cell = (v) => (v == null ? '<span class="soft">chưa có</span>' : num(v));
+    const cell = (v) => (v == null ? '<span class="mute">chưa có</span>' : num(v));
     $('v-tien').innerHTML = `
-    <div class="band hero"><div class="split">
-      <div><p class="lead" style="margin-top:0">Còn phải trả các khoản nợ</p><p class="big" style="font-size:clamp(38px,6.4vw,80px)">${num(owe)}<small>đ</small></p>
+    <div class="g2"><div class="col">
+      <div class="cd" style="background:var(--main)"><p>Còn phải trả các khoản nợ</p><p class="big">${vnd(owe)}</p>
         <p>${free ? `Theo kịch bản "${esc(data.scenario.name)}", hết nợ vào ${esc(free.name)}.` : 'Kế hoạch hiện tại chưa trả hết nợ trong 2027.'}</p></div>
-      <div><ul class="list">
+      <div class="cd"><h2>Từ nay đến cuối tháng</h2><ul class="list">
         <li><span>Tiền trong ví chi tiêu</span><span>${vnd(w.wallet)}</span></li>
-        <li><span>Thu nhập còn nhận tháng này</span><span>+${vnd(w.incomeLeft)}</span></li>
+        <li><span>Thu nhập còn nhận</span><span>+${vnd(w.incomeLeft)}</span></li>
         <li><span>Khoản cố định còn phải trả</span><span>−${vnd(w.fixedLeft)}</span></li>
         <li><span>Sinh hoạt và sự kiện còn lại</span><span>−${vnd(w.livingLeft + w.eventLeft)}</span></li>
-        <li><b>${w.spare < 0 ? 'Cuối tháng sẽ thiếu' : 'Có thể chuyển sang BIDV'}</b><b class="${w.spare < 0 ? 'red' : ''}">${vnd(Math.abs(w.spare))}</b></li></ul></div>
-    </div></div>
-    <div class="band"><div class="split">
-      <div><h2>Tài khoản</h2><ul class="list">${data.accounts.map((a, i) => {
+        <li><b>${w.spare < 0 ? 'Sẽ thiếu' : 'Có thể chuyển sang BIDV'}</b><b class="${w.spare < 0 ? 'red' : ''}">${vnd(Math.abs(w.spare))}</b></li></ul></div>
+      <div class="cd"><h2>Tài khoản</h2><ul class="list">${data.accounts.map((a, i) => {
         const gap = a.actual == null ? null : a.actual - a.balance;
-        return `<li><span>${esc(a.name)}<small class="${gap ? 'red' : ''}">${gap == null ? 'Chưa đối chiếu' : gap ? `Thực tế lệch ${gap > 0 ? '+' : ''}${vnd(gap)}` : 'Khớp thực tế'}</small></span><span>${vnd(a.balance)}<small><button class="quiet" data-balance="${i}" style="padding-right:0">Nhập số thực</button></small></span></li>`;
-      }).join('')}</ul></div>
-      <div><h2>Từng khoản nợ</h2>${data.debts.map((d) => `<div class="debt"><div class="row"><b>${esc(d.name)}</b><b>${vnd(d.left)}</b></div>
+        return `<li><span>${esc(a.name)}<small class="${gap ? 'red' : ''}">${gap == null ? 'Chưa đối chiếu' : gap ? `Thực tế lệch ${gap > 0 ? '+' : ''}${vnd(gap)}` : 'Khớp thực tế'}</small></span><span>${vnd(a.balance)}<small><button class="quiet" data-balance="${i}" style="padding-right:0;text-decoration:underline;text-underline-offset:3px">Nhập số thực</button></small></span></li>`;
+      }).join('')}</ul></div></div>
+      <div class="cd"><h2>Từng khoản nợ</h2>${data.debts.map((d) => `<div class="debt"><div class="row"><span>${esc(d.name)}</span><b>${vnd(d.left)}</b></div>
         <div class="bar"><i style="width:${d.total ? Math.min(100, d.paid / d.total * 100) : 0}%"></i></div>
-        <div class="row soft"><span>${esc(d.status)}</span>${d.left > 0 ? `<span>${vnd(d.monthly)}/tháng, ngày ${d.day}</span>` : ''}</div></div>`).join('')}</div>
-    </div></div>
-    <div class="band hero"><h2>Nợ còn lại theo kế hoạch</h2><div class="split">
+        <div class="row hint"><span>${esc(d.status)}</span>${d.left > 0 ? `<span>${vnd(d.monthly)}/tháng, ngày ${d.day}</span>` : ''}</div></div>`).join('')}</div>
+    </div>
+    <div class="cd"><h2 style="margin-bottom:14px">Nợ còn lại theo kế hoạch</h2><div class="g2" style="align-items:end;gap:28px clamp(20px,4vw,52px)">
       <div class="months">${data.months.map((x, i) => `<button data-pick="${i}" aria-pressed="${i === month}" aria-label="${esc(x.name)}: ${vnd(x.debtPlan)}"><i style="height:${x.debtPlan / top * 84}%"></i><span>${esc(x.name.replace(/\/.*/, ''))}</span></button>`).join('')}</div>
       <table><thead><tr><th>${esc(m.name)}</th><th>Kế hoạch</th><th>Thực tế</th></tr></thead><tbody>
         ${[['Thu nhập', m.incomePlan, m.income], ['Sinh hoạt', m.livingPlan, m.living], ['Sự kiện', m.eventPlan, m.event], ['Tích lũy BIDV', m.savedPlan, m.saved], ['Nợ còn lại', m.debtPlan, m.debt]].map((r) => `<tr><th>${r[0]}</th><td>${num(r[1])}</td><td>${cell(r[2])}</td></tr>`).join('')}</tbody></table>
@@ -376,13 +427,13 @@
 
   /* ---------- Sự kiện ---------- */
   function renderEvents() {
-    $('v-su-kien').innerHTML = `<div class="head" style="margin-bottom:22px"><h1>Sự kiện &amp; chuyến đi</h1><button data-ev="-1">Thêm sự kiện</button></div>
-      ${data.events.length ? `<div class="evs">${data.events.map((e, i) => `<article class="paper"><div class="head" style="margin:0"><h3>${esc(e.name)}</h3><button data-ev="${i}">Sửa</button></div>
+    $('v-su-kien').innerHTML = `<div class="head" style="margin:0"><h1>Sự kiện &amp; chuyến đi</h1><button data-ev="-1">Thêm sự kiện</button></div>
+      ${data.events.length ? `<div class="evs">${data.events.map((e, i) => `<article class="cd"><div class="head" style="margin:0"><h3>${esc(e.name)}</h3><button data-ev="${i}">Sửa</button></div>
         <p>${e.from ? `${dayName(e.from)} đến ${dayName(e.to)}` : ''}</p>
         <div class="bar"><i class="${e.spent > e.plan ? 'over' : ''}" style="width:${e.plan ? Math.min(100, e.spent / e.plan * 100) : e.spent ? 100 : 0}%"></i></div>
         <div class="row"><span>Đã chi ${vnd(e.spent)}</span><span>Dự tính ${vnd(e.plan)}</span></div>
         <p class="${e.spent > e.plan ? 'red' : ''}"><b>${e.spent > e.plan ? `Vượt ${vnd(e.spent - e.plan)}` : `Còn ${vnd(e.plan - e.spent)}`}</b></p>
-        ${e.verdict ? `<p class="soft">${esc(e.verdict)}</p>` : ''}${e.note ? `<p>${esc(e.note)}</p>` : ''}</article>`).join('')}</div>` : '<p class="soft">Chưa có sự kiện nào.</p>'}`;
+        ${e.verdict ? `<p class="mute">${esc(e.verdict)}</p>` : ''}${e.note ? `<p>${esc(e.note)}</p>` : ''}</article>`).join('')}</div>` : '<p class="mute">Chưa có sự kiện nào.</p>'}`;
   }
 
   function editEvent(i) {
@@ -439,7 +490,12 @@
     const b = e.target.closest('button');
     if (!b || !data) return;
     const s = b.dataset;
-    if (s.day) goDay(data.days[+s.day].date, data.days[+s.day].date > date ? 1 : -1);
+    const again = (sel) => document.querySelector(sel)?.focus({ preventScroll: true });
+    if (s.go) {
+      const inStrip = $('strip').contains(b);
+      goDay(s.go, s.go > date ? 1 : s.go < date ? -1 : 0);
+      if (inStrip) again(`#strip [data-go="${date}"]`); else window.scrollTo(0, 0);
+    } else if (s.day) goDay(data.days[+s.day].date, data.days[+s.day].date > date ? 1 : -1);
     else if ('today' in s) goDay(data.today, data.today > date ? 1 : -1);
     else if ('edit' in s) editDay();
     else if (s.open) { date = s.open; location.hash = 'ngay'; window.scrollTo(0, 0); }
