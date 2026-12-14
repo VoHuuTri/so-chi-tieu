@@ -11,7 +11,7 @@
 <link rel="icon" href="icon.svg" type="image/svg+xml">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Be+Vietnam+Pro:wght@400;500;600&display=swap">
-<link rel="stylesheet" href="style.css?v=2">
+<link rel="stylesheet" href="style.css?v=3">
 </head>
 <body>
 <header>
@@ -52,9 +52,10 @@
         <label for="amount">Số tiền</label>
         <input id="amount" class="amount" inputmode="text" autocomplete="off" placeholder="0" aria-describedby="amount-hint">
         <p class="hint" id="amount-hint">Gõ được 110000, 110k hoặc 1,5tr</p>
+        <label for="note" id="note-label">Tên món</label>
+        <input id="note" maxlength="300" autocomplete="off" list="names">
+        <datalist id="names"></datalist>
         <div id="fields"></div>
-        <label for="note">Ghi chú</label>
-        <input id="note" maxlength="300" autocomplete="off">
         <p class="err" id="entry-err" role="alert"></p>
         <button class="main" id="entry-go">Ghi vào sổ</button>
       </form>
@@ -71,6 +72,6 @@
 <dialog id="dlg"></dialog>
 <div id="toast" role="status" hidden></div>
 <noscript><p class="page">Trang này cần bật JavaScript.</p></noscript>
-<script src="app.js?v=2"></script>
+<script src="app.js?v=3"></script>
 </body>
 </html>

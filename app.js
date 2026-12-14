@@ -168,6 +168,83 @@
     stripAt = date + month;
   }
 
+  /* ---------- Từng món trong ngày ---------- */
+  const SPEND = { mb: 'MB Bank', momo: 'Momo trả sau', cash: 'Tiền mặt' };
+  const CAT = { normal: 'Sinh hoạt', monthly: 'Ví tháng', event: 'Sự kiện' };
+  const itemsOf = (d) => (data.items || []).filter((x) => x.date === d.date).sort((a, b) => (a.time < b.time ? -1 : a.time > b.time ? 1 : 0));
+  const sumOf = (list) => list.reduce((a, x) => a + x.amount, 0);
+  const titleOf = (x) => x.name || { Chi: 'Chi tiêu', Thu: x.cat, 'Trả nợ': 'Trả ' + x.cat, 'Chuyển': 'Chuyển tiền' }[x.kind] || x.kind;
+  const aboutOf = (x) => ({
+    Chi: () => [x.account, x.cat === CAT.event ? x.detail : x.cat !== CAT.normal && 'ví tháng'],
+    Thu: () => [x.name && x.cat, 'vào ' + x.account],
+    'Trả nợ': () => [x.name && 'Trả ' + x.cat, 'từ ' + (x.account || 'tài khoản ngoài sổ')],
+    'Chuyển': () => [`${x.account} → ${x.detail}`],
+  }[x.kind]?.() || []).filter(Boolean).join(', ');
+
+  /** Tổng trong lịch của từng nơi, đặt cạnh các món đã ghi vào nhật ký */
+  function buckets(d) {
+    const r = d.raw, log = itemsOf(d), out = [];
+    const add = (key, title, about, cell, match) => { const t = total(cell), list = log.filter(match); if (t || list.length) out.push({ key, title, about, total: t, list, left: t - sumOf(list) }); };
+    for (const k in SPEND) add(k, 'Chi từ ' + SPEND[k], k === 'momo' ? 'Cộng vào nợ Momo Paylater' : '', r[k], (x) => x.kind === 'Chi' && x.account === SPEND[k]);
+    add('income', 'Thu: ' + (r.incomeType || ''), 'Vào ' + (r.incomeTo || ''), r.income, (x) => x.kind === 'Thu');
+    const slot = (p) => (x) => x.kind === 'Trả nợ' && x.cat === (r[p + 'Type'] || '') && x.account === (r[p + 'From'] || '');
+    for (const p of ['pay1', 'pay2']) add(p, 'Trả ' + (r[p + 'Type'] || ''), 'Từ ' + (r[p + 'From'] || 'tài khoản ngoài sổ'), r[p], slot(p));
+    add('lost', 'Trả nợ', '', 0, (x) => x.kind === 'Trả nợ' && !slot('pay1')(x) && !slot('pay2')(x));
+    add('move', 'Chuyển tiền', `${r.moveFrom || ''} → ${r.moveTo || ''}`, r.move, (x) => x.kind === 'Chuyển');
+    return out;
+  }
+  /** Phần ví tháng / sự kiện của ngày chưa nằm trong món nào */
+  const catLeft = (d, why) => total(d.raw[why === 'monthly' ? 'monthly' : 'eventAmt']) - sumOf(itemsOf(d).filter((x) => x.kind === 'Chi' && x.cat === CAT[why]));
+
+  function dayRows(d) {
+    const all = buckets(d), li = (a, b, c) => `<li><span>${esc(a)}${b ? `<small>${esc(b)}</small>` : ''}</span><span>${c}</span></li>`;
+    const rows = itemsOf(d).map((x) => `<li class="it"><button data-item="${esc(x.id)}"><span>${esc(titleOf(x))}<small>${esc(aboutOf(x))}</small></span><b>${x.kind === 'Thu' ? '+' : ''}${vnd(x.amount)}</b></button></li>`);
+    for (const b of all) {
+      if (b.left <= 0) continue;
+      const v = (b.key === 'income' ? '+' : '') + vnd(b.left);
+      if (data.items && SPEND[b.key]) rows.push(`<li><span>Chưa tách món<small>${esc(SPEND[b.key])}</small></span><span>${v}<small><button class="quiet link" data-split="${b.key}">Tách món</button></small></span></li>`);
+      else rows.push(li(b.title, b.about, v));
+    }
+    if (catLeft(d, 'monthly') > 0) rows.push(li('Trong đó thuộc ví tháng', 'Không tính vào ngân sách ngày', vnd(catLeft(d, 'monthly'))));
+    if (catLeft(d, 'event') > 0) rows.push(li('Trong đó thuộc sự kiện', d.raw.eventName, vnd(catLeft(d, 'event'))));
+    const over = all.filter((b) => b.left < 0);
+    return (rows.length ? `<ul class="list">${rows.join('')}</ul>` : '')
+      + over.map((b) => `<p class="hint red" style="margin-top:8px">${esc(SPEND[b.key] || b.title)}: các món cộng lại nhiều hơn tổng của ngày ${vnd(-b.left)}. Mở món thừa để xóa khỏi nhật ký.</p>`).join('')
+      + (data.items ? '' : '<p class="hint" style="margin-top:8px">Muốn xem từng món, hãy dán bản Code.gs mới vào Apps Script rồi triển khai phiên bản mới.</p>');
+  }
+
+  function editItem(id) {
+    const x = data.items.find((i) => i.id === id);
+    if (!x) return;
+    // Tổng của ngày đã nhỏ hơn các món thì chỉ sửa nhật ký, không trừ tổng thêm lần nữa
+    const keepTotal = buckets(dayOf(x.date)).some((b) => b.left < 0 && b.list.includes(x));
+    const req = { item: id, base: x.amount, keepTotal };
+    dialog(`<h2>${esc(titleOf(x))}</h2><p class="hint">${esc(dayName(x.date))}, ${esc(aboutOf(x))}</p>
+      <label for="i-name">Tên món</label><input id="i-name" maxlength="300" autocomplete="off" list="names" value="${esc(x.name)}">
+      <label for="i-amount">Số tiền</label><input id="i-amount" class="amount" inputmode="text" autocomplete="off" value="${num(x.amount)}">
+      <p class="hint" style="margin-top:6px">${keepTotal ? 'Tổng của ngày đang nhỏ hơn các món cộng lại, nên sửa hay xóa ở đây chỉ đổi nhật ký.' : 'Sửa hay xóa món này sẽ đổi luôn tổng của ngày. Muốn đổi tài khoản thì xóa rồi ghi lại.'}</p>`, 'Lưu', async () => {
+      const amount = parseMoney($('i-amount').value), note = $('i-name').value.trim();
+      if (!(amount > 0)) throw new Error('Nhập số tiền lớn hơn 0.');
+      if (amount !== x.amount || note !== x.name) await write({ action: 'editItem', ...req, amount, note }, 'Đã sửa món');
+    }, ['Xóa món', () => write({ action: 'removeItem', ...req }, `Đã xóa "${titleOf(x)}"`)]);
+  }
+
+  function splitItem(key) {
+    const d = dayOf(date), left = buckets(d).find((b) => b.key === key).left;
+    const spent = total(d.raw.mb) + total(d.raw.momo) + total(d.raw.cash) - total(d.raw.monthly) - total(d.raw.eventAmt);
+    const room = { normal: spent - sumOf(itemsOf(d).filter((x) => x.kind === 'Chi' && x.cat === CAT.normal)), monthly: catLeft(d, 'monthly'), event: catLeft(d, 'event') };
+    const why = Object.keys(room).filter((w) => room[w] > 0), guess = why.find((w) => room[w] >= left) || why[0] || 'normal';
+    dialog(`<h2>Tách món</h2><p>${esc(dayName(d.date))}, ${esc(SPEND[key])} còn <b>${vnd(left)}</b> chưa tách. Tách món không làm đổi tổng của ngày.</p>${d.raw.note ? `<p class="hint">Ghi chú của ngày: ${esc(d.raw.note)}</p>` : ''}
+      <label for="i-name">Tên món</label><input id="i-name" maxlength="300" autocomplete="off" list="names">
+      <label for="i-amount">Số tiền</label><input id="i-amount" class="amount" inputmode="text" autocomplete="off" value="${num(left)}">
+      ${why.length > 1 ? chips('i-why', 'Tính vào', why.map((w) => [w, CAT[w]]), guess) : ''}`, 'Tách món', async () => {
+      const amount = parseMoney($('i-amount').value), note = $('i-name').value.trim();
+      if (!note) { $('i-name').focus(); throw new Error('Nhập tên món.'); }
+      if (!(amount > 0 && amount <= left)) throw new Error(`Số tiền từ 1đ đến ${vnd(left)}.`);
+      await write({ action: 'split', date: d.date, account: key, amount, note, purpose: picked('i-why') || guess }, `Đã tách "${note}"`);
+    });
+  }
+
   function renderDay(slide) {
     renderStrip();
     const d = dayOf(date), i = data.days.indexOf(d), r = d.raw, isToday = date === data.today, living = livingOf(d), m = data.months[d.month];
@@ -176,15 +253,7 @@
     const left = isToday ? data.money.leftToday : d.budget - living;
     const word = date < data.today ? (left < 0 ? 'Đã vượt ngân sách' : 'Còn dư') : isToday ? (left < 0 ? 'Hôm nay đã vượt' : 'Hôm nay còn được tiêu') : left < 0 ? 'Đã vượt' : 'Được tiêu';
 
-    const rows = [], add = (a, b, c) => rows.push(`<li><span>${esc(a)}${b ? `<small>${esc(b)}</small>` : ''}</span><span>${c}</span></li>`);
-    if (total(r.mb)) add('Chi từ MB Bank', '', vnd(total(r.mb)));
-    if (total(r.momo)) add('Chi từ Momo trả sau', 'Cộng vào nợ Momo Paylater', vnd(total(r.momo)));
-    if (total(r.cash)) add('Chi tiền mặt', '', vnd(total(r.cash)));
-    if (total(r.monthly)) add('Trong đó thuộc ví tháng', 'Không tính vào ngân sách ngày', vnd(total(r.monthly)));
-    if (total(r.eventAmt)) add('Trong đó thuộc sự kiện', r.eventName, vnd(total(r.eventAmt)));
-    if (total(r.income)) add('Thu: ' + (r.incomeType || ''), 'Vào ' + (r.incomeTo || ''), '+' + vnd(total(r.income)));
-    for (const p of ['pay1', 'pay2']) if (total(r[p])) add('Trả ' + (r[p + 'Type'] || ''), 'Từ ' + (r[p + 'From'] || 'tài khoản ngoài sổ'), vnd(total(r[p])));
-    if (total(r.move)) add('Chuyển tiền', `${r.moveFrom} → ${r.moveTo}`, vnd(total(r.move)));
+    const rows = dayRows(d);
 
     $('day').innerHTML = `
       <div class="head"><h1>${esc(dayName(date))}</h1><div class="pager">
@@ -201,13 +270,14 @@
           ${d.eventPlan ? `<div class="row"><span>Sự kiện dự tính</span><b>${vnd(d.eventPlan)}</b></div>` : ''}</div>` : ''}
         ${d.hint ? `<p class="hint" style="margin-top:12px">${esc(d.hint)}</p>` : ''}
         <div class="part"><div class="head" style="margin:0"><h2>Đã ghi</h2><button data-edit>Sửa ngày này</button></div>
-        ${rows.length ? `<ul class="list">${rows.join('')}</ul>` : '<p class="mute" style="margin-top:8px">Chưa có khoản nào.</p>'}
+        ${rows || '<p class="mute" style="margin-top:8px">Chưa có khoản nào.</p>'}
         ${r.note ? `<p class="hint" style="margin-top:8px">Ghi chú: ${esc(r.note)}</p>` : ''}</div>
         <div class="part"><h2>Đã tiêu trong ${esc(m.name)}</h2>
         ${meter('Sinh hoạt', m.living || 0, m.livingPlan)}${m.eventPlan || m.event ? meter('Sự kiện', m.event || 0, m.eventPlan) : ''}
         ${d.run != null ? `<p class="hint">Tính đến hết ${dm(date)}, tháng đang ${d.run < 0 ? `<b class="red">vượt ${vnd(-d.run)}</b>` : `<b>dư ${vnd(d.run)}</b>`} so với ngân sách từng ngày.</p>` : ''}</div>
       </div>`;
     renderNext();
+    $('names').innerHTML = [...new Set((data.items || []).map((x) => x.name).filter(Boolean).reverse())].slice(0, 60).map((x) => `<option value="${esc(x)}">`).join('');
     $('entry-go').textContent = `Ghi vào ${dayName(date)}`;
     if (!$('fields').innerHTML) drawFields(); else syncEvents();
   }
@@ -251,6 +321,8 @@
   const OUTSIDE = 'Ngân hàng khác, ngoài sổ';
 
   function drawFields() {
+    $('note-label').textContent = kind() === 'spend' ? 'Tên món' : 'Ghi chú';
+    $('note').placeholder = kind() === 'spend' ? 'Ví dụ: Ăn trưa' : '';
     const L = data.lists, last = store.get('last') || {};
     $('fields').innerHTML = {
       spend: () => chips('acc', 'Trả bằng', [['mb', 'MB Bank'], ['momo', 'Momo trả sau'], ['cash', 'Tiền mặt']], last.acc || 'mb')
@@ -310,7 +382,7 @@
     const b = $('entry-go');
     b.disabled = true; b.textContent = 'Đang ghi…';
     try {
-      await write(q, `Đã ghi ${vnd(amount)} vào ${dayName(q.date)}`);
+      await write(q, `Đã ghi ${note ? note + ' ' : ''}${vnd(amount)} vào ${dayName(q.date)}`);
       resetEntry();
       if (k === 'pay') drawFields();
       if (sheetOpen()) sheet(false);
@@ -352,18 +424,18 @@
     });
   }
 
-  function dialog(html, ok, save) {
+  function dialog(html, ok, save, extra) {
     const g = $('dlg');
-    g.innerHTML = `<form novalidate>${html}<p class="err" role="alert" style="margin-top:14px"></p><div class="acts"><button type="button" data-close>${ok ? 'Hủy' : 'Đóng'}</button>${ok ? `<button class="main">${ok}</button>` : ''}</div></form>`;
+    g.innerHTML = `<form novalidate>${html}<p class="err" role="alert" style="margin-top:14px"></p><div class="acts"><button type="button" data-close>${ok ? 'Hủy' : 'Đóng'}</button>${extra ? `<button type="button" class="red" data-extra>${extra[0]}</button>` : ''}${ok ? `<button class="main">${ok}</button>` : ''}</div></form>`;
     const form = g.firstChild;
     g.querySelector('[data-close]').onclick = () => g.close();
-    form.onsubmit = async (e) => {
-      e.preventDefault();
-      if (!save) return;
-      const b = g.querySelector('.acts .main'), err = form.querySelector('.acts').previousElementSibling;
-      b.disabled = true; b.textContent = 'Đang ghi…'; err.textContent = '';
-      try { await save(form); if (g.firstChild === form) g.close(); } catch (x) { err.textContent = x.message; b.disabled = false; b.textContent = ok; }
+    const run = async (b, act) => {
+      const err = form.querySelector('.acts').previousElementSibling, text = b.textContent, all = form.querySelectorAll('.acts button:not([data-close])');
+      all.forEach((x) => { x.disabled = true; }); b.textContent = 'Đang ghi…'; err.textContent = '';
+      try { await act(form); if (g.firstChild === form) g.close(); } catch (x) { err.textContent = x.message; b.textContent = text; all.forEach((y) => { y.disabled = false; }); }
     };
+    form.onsubmit = (e) => { e.preventDefault(); if (save) run(g.querySelector('.acts .main'), save); };
+    if (extra) g.querySelector('[data-extra]').onclick = (e) => run(e.target, extra[1]);
     if (!g.open) g.showModal();
   }
 
@@ -402,7 +474,7 @@
         <li><b>${w.spare < 0 ? 'Sẽ thiếu' : 'Có thể chuyển sang BIDV'}</b><b class="${w.spare < 0 ? 'red' : ''}">${vnd(Math.abs(w.spare))}</b></li></ul></div>
       <div class="cd"><h2>Tài khoản</h2><ul class="list">${data.accounts.map((a, i) => {
         const gap = a.actual == null ? null : a.actual - a.balance;
-        return `<li><span>${esc(a.name)}<small class="${gap ? 'red' : ''}">${gap == null ? 'Chưa đối chiếu' : gap ? `Thực tế lệch ${gap > 0 ? '+' : ''}${vnd(gap)}` : 'Khớp thực tế'}</small></span><span>${vnd(a.balance)}<small><button class="quiet" data-balance="${i}" style="padding-right:0;text-decoration:underline;text-underline-offset:3px">Nhập số thực</button></small></span></li>`;
+        return `<li><span>${esc(a.name)}<small class="${gap ? 'red' : ''}">${gap == null ? 'Chưa đối chiếu' : gap ? `Thực tế lệch ${gap > 0 ? '+' : ''}${vnd(gap)}` : 'Khớp thực tế'}</small></span><span>${vnd(a.balance)}<small><button class="quiet link" data-balance="${i}">Nhập số thực</button></small></span></li>`;
       }).join('')}</ul></div></div>
       <div class="cd"><h2>Từng khoản nợ</h2>${data.debts.map((d) => `<div class="debt"><div class="row"><span>${esc(d.name)}</span><b>${vnd(d.left)}</b></div>
         <div class="bar"><i style="width:${d.total ? Math.min(100, d.paid / d.total * 100) : 0}%"></i></div>
@@ -498,6 +570,8 @@
     } else if (s.day) goDay(data.days[+s.day].date, data.days[+s.day].date > date ? 1 : -1);
     else if ('today' in s) goDay(data.today, data.today > date ? 1 : -1);
     else if ('edit' in s) editDay();
+    else if (s.item) editItem(s.item);
+    else if (s.split) splitItem(s.split);
     else if (s.open) { date = s.open; location.hash = 'ngay'; window.scrollTo(0, 0); }
     else if (s.month) { month = +s.month; render(); }
     else if (s.pick) { month = +s.pick; render(); document.querySelector(`[data-pick="${month}"]`).focus({ preventScroll: true }); }
