@@ -111,7 +111,7 @@
   }
 
   /* ---------- Điều hướng ---------- */
-  const VIEWS = ['ngay', 'lich', 'tien', 'su-kien'];
+  const VIEWS = ['ngay', 'lich', 'tien-do', 'tien', 'su-kien'];
   const tab = () => (VIEWS.includes(location.hash.slice(1)) ? location.hash.slice(1) : 'ngay');
 
   function showSetup(message) {
@@ -135,7 +135,7 @@
     document.body.classList.toggle('day', t === 'ngay');
     if (t !== 'ngay') document.body.classList.remove('sheet');
     for (const a of $('nav').children) a.hash === '#' + t ? a.setAttribute('aria-current', 'page') : a.removeAttribute('aria-current');
-    ({ ngay: () => renderDay(slide), lich: renderCal, tien: renderMoney, 'su-kien': renderEvents })[t]();
+    ({ ngay: () => renderDay(slide), lich: renderCal, 'tien-do': renderProgress, tien: renderMoney, 'su-kien': renderEvents })[t]();
   }
 
   function goDay(iso, slide) { if (dayOf(iso)) { date = iso; month = dayOf(iso).month; render(slide); } }
@@ -169,6 +169,8 @@
   }
 
   /* ---------- Từng món trong ngày ---------- */
+  /** Tiền vào quỹ tích lũy trong ngày, trừ tiền rút ra */
+  const toFund = ({ raw: r }) => { const fund = data.accounts[1].name; return (r.moveTo === fund ? total(r.move) : 0) - (r.moveFrom === fund ? total(r.move) : 0) + (r.incomeTo === fund ? total(r.income) : 0); };
   const SPEND = { mb: 'MB Bank', momo: 'Momo trả sau', cash: 'Tiền mặt' };
   const CAT = { normal: 'Sinh hoạt', monthly: 'Ví tháng', event: 'Sự kiện' };
   const itemsOf = (d) => (data.items || []).filter((x) => x.date === d.date).sort((a, b) => (a.time < b.time ? -1 : a.time > b.time ? 1 : 0));
@@ -347,8 +349,12 @@
         ['Ví tháng đã dùng', vnd(potUsed), `Trong ${vnd(pot)}`, potUsed > pot],
         ['Quẹt Momo trả sau', vnd(later), 'Gồm cả sự kiện, cộng vào nợ'],
       ])}</div>`;
-    const tip = $('run-tip'), rest0 = tip.textContent, show = (e) => { const b = e.target.closest('[data-tip]'); tip.textContent = b ? b.dataset.tip : rest0; };
-    const plot = $('stats').querySelector('.plot');
+    chartTips($('stats').querySelector('.plot'), $('run-tip'));
+  }
+
+  /** Chỉ, chạm hoặc dùng phím Tab vào một cột thì dòng dưới biểu đồ hiện số của cột đó */
+  function chartTips(plot, tip) {
+    const rest0 = tip.textContent, show = (e) => { const b = e.target.closest('[data-tip]'); tip.textContent = b ? b.dataset.tip : rest0; };
     plot.onpointerover = plot.onclick = show; plot.onpointerleave = (e) => { if (e.pointerType === 'mouse') tip.textContent = rest0; };
     plot.addEventListener('focusin', show); plot.addEventListener('focusout', () => { tip.textContent = rest0; });
   }
@@ -386,7 +392,7 @@
 
   function moneyStats() {
     const w = data.money, cur = dayOf(data.today), m = data.months[cur ? cur.month : 0], days = data.days.filter((d) => d.month === (cur ? cur.month : 0)), fund = data.accounts[1].name;
-    const got = add(days, (d) => total(d.raw.income)), kept = add(days, (d) => (d.raw.moveTo === fund ? total(d.raw.move) : 0) - (d.raw.moveFrom === fund ? total(d.raw.move) : 0) + (d.raw.incomeTo === fund ? total(d.raw.income) : 0));
+    const got = add(days, (d) => total(d.raw.income)), kept = add(days, toFund);
     const ahead = walletAhead(), all = add(data.debts, (d) => d.total), left = add(data.debts, (d) => d.left), over = data.debts.filter((d) => d.left <= 0).length;
     return `<div class="cd"><h2>Chỉ số chính</h2>${stats([
       ahead && ['Ví chi tiêu thấp nhất', vnd(ahead.value), ahead.first ? `Ngày ${dm(ahead.date)}, bắt đầu thiếu từ ${dm(ahead.first)}` : `Ngày ${dm(ahead.date)}, trong 45 ngày tới`, ahead.value < 0],
@@ -578,7 +584,7 @@
   function renderCal() {
     const days = data.days.filter((d) => d.month === month), m = data.months[month], fund = data.accounts[1].name;
     const lead = (dow(days[0].date) + 6) % 7, logged = days.filter((d) => d.spent != null), last = logged[logged.length - 1];
-    const budget = add(days, (d) => d.budget), pot = add(days, potOf), kept = add(days, (d) => (d.raw.moveTo === fund ? total(d.raw.move) : 0) - (d.raw.moveFrom === fund ? total(d.raw.move) : 0) + (d.raw.incomeTo === fund ? total(d.raw.income) : 0));
+    const budget = add(days, (d) => d.budget), pot = add(days, potOf), kept = add(days, toFund);
     const spent = add(logged, (d) => d.spent);
     const rows = [
       ['Sinh hoạt hằng ngày', add(days, livingOf), budget, 1],
@@ -614,6 +620,97 @@
       <div class="cd"><h2>Sinh hoạt theo tuần</h2>${weeks}</div>
       <div class="cd"><div class="row"><h2>Đã chi từ đâu</h2>${spent ? `<b>${vnd(spent)}</b>` : ''}</div>${spent ? `<p class="hint">Mọi khoản chi trong tháng, chưa gồm tiền trọ và trả nợ.</p>
         ${by.map(([n, v]) => `<div class="debt"><div class="row"><span>${esc(n)}</span><span><b>${vnd(v)}</b> (${Math.round(v / spent * 100)}%)</span></div><div class="bar"><i style="width:${v / spent * 100}%"></i></div></div>`).join('')}` : '<p class="mute" style="margin-top:8px">Tháng này chưa ghi khoản chi nào.</p>'}</div></div></div>`;
+  }
+
+  /* ---------- Tiến độ: các chỉ số và biểu đồ của sheet "Tiến độ" ---------- */
+  const pct = (n) => Math.round(n * 100) + '%';
+
+  /** Vạch chia tròn số cho trục dọc */
+  function scale(max) {
+    const raw = Math.max(max, 1) / 4, p = 10 ** Math.floor(Math.log10(raw)), step = [1, 2, 2.5, 5, 10].find((k) => k * p >= raw) * p;
+    const n = Math.max(1, Math.ceil(max / step));
+    return { top: n * step, ticks: Array.from({ length: n + 1 }, (_, i) => i * step) };
+  }
+
+  /** Cột là thực tế, đường là kế hoạch. Có `pair` thì kế hoạch cũng là cột, đứng cạnh thực tế. */
+  function planChart(title, note, pts, pair) {
+    const { top, ticks } = scale(Math.max(...pts.map((p) => Math.max(p.plan, p.real || 0)))), n = pts.length, y = (v) => Math.max(0, v) / top * 100;
+    const bar = (v, cls) => (v == null ? '<s></s>' : `<s class="${cls}" style="height:${y(v)}%"></s>`);
+    return `<div class="cd"><h2>${esc(title)}</h2><p class="hint">${esc(note)}</p><figure class="run pc"><div class="plot">
+      ${ticks.map((t) => `<span class="tick" style="bottom:${y(t)}%"><em>${short(t)}</em></span>`).join('')}
+      ${pts.map((p, i) => `<button aria-label="${esc(p.tip)}" data-tip="${esc(p.tip)}" class="${p.now ? 'now' : ''}" style="left:${i / n * 100}%;width:${100 / n}%">${pair ? bar(p.plan, 'p') : ''}${bar(p.real, p.bad ? 'r bad' : 'r')}</button>`).join('')}
+      ${pair ? '' : `<svg viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true"><polyline points="${pts.map((p, i) => `${((i + .5) / n * 100).toFixed(2)},${(100 - y(p.plan)).toFixed(2)}`).join(' ')}"/></svg>`}</div>
+      <div class="ax" aria-hidden="true">${pts.map((p, i) => (p.label ? `<span class="${p.minor ? 'minor' : ''}" style="left:${(i + .5) / n * 100}%">${p.label}</span>` : '')).join('')}</div>
+      <div class="key"><span><i style="--k:var(--acc)"></i>Thực tế</span><span><i class="${pair ? '' : 'ln'}" style="--k:var(--plan)"></i>Kế hoạch</span>${pts.some((p) => p.bad) ? '<span><i style="--k:var(--red)"></i>Vượt kế hoạch</span>' : ''}</div>
+      <figcaption class="hint">Chỉ hoặc chạm vào một cột để xem số.</figcaption></figure></div>`;
+  }
+
+  /** Một chỉ số: giá trị, thanh tiến độ, đánh giá và mốc so sánh */
+  const goal = ([name, value, part, verdict, aim, bad]) => `<div class="debt"><div class="row"><span>${esc(name)}</span><b>${value}</b></div>
+    ${part == null ? '' : `<div class="bar"><i class="${bad ? 'over' : ''}" style="width:${Math.max(0, Math.min(1, part)) * 100}%"></i></div>`}
+    <div class="row hint"><span class="${bad ? 'red' : ''}">${esc(verdict)}</span><span>${aim}</span></div></div>`;
+
+  function renderProgress() {
+    const w = data.money, m = data.months[month], days = data.days.filter((d) => d.month === month), fund = data.accounts[1].name, today = data.today;
+    const here = dayOf(today), m0 = data.months[here ? here.month : today < data.days[0].date ? 0 : data.months.length - 1], end = data.months[data.months.length - 1], free = data.months.find((x) => x.debtPlan <= 0);
+    const ratio = (a, b) => (b > 0 ? a / b : 0);
+    // Cả kế hoạch
+    const all = add(data.debts, (d) => d.total), left = add(data.debts, (d) => d.left), over = data.debts.filter((d) => d.left <= 0).length;
+    const gone = data.days.filter((d) => d.date <= today), wrote = gone.filter((d) => d.spent != null).length, habit = ratio(wrote, gone.length);
+    // Kế hoạch còn nợ cuối năm thì giá trị tất toán không có trong số liệu tải về, nên không đoán mục tiêu
+    const aim = end.debtPlan <= 0 ? end.savedPlan : null;
+    const soon = data.events.filter((e) => e.from && e.to >= today).sort((a, b) => (a.from < b.from ? -1 : 1))[0];
+    const whole = [
+      ['Tài sản ròng ước tính', `<span class="${w.net < 0 ? 'red' : ''}">${vnd(w.net)}</span>`, null, aim == null ? 'Tiền đang có trừ nợ' : w.net >= aim ? 'Đã đạt mục tiêu năm' : `Còn cách mục tiêu ${vnd(aim - w.net)}`, aim == null ? '' : `Cuối ${esc(end.name)}: ${vnd(aim)}`],
+      [`Tích lũy ${fund}`, vnd(w.saved), m0.savedPlan > 0 ? ratio(w.saved, m0.savedPlan) : null, w.saved >= m0.savedPlan ? 'Đúng hoặc nhanh hơn kế hoạch' : `Chậm hơn kế hoạch ${vnd(m0.savedPlan - w.saved)}`, `Cuối ${esc(m0.name)}: ${vnd(m0.savedPlan)}`, w.saved < m0.savedPlan],
+      ['Nợ còn lại theo sổ trả nợ', vnd(left), 1 - ratio(left, all), `Đã giảm ${pct(1 - ratio(left, all))} tổng nợ`, `Tổng ${vnd(all)}`],
+      ['Khoản nợ đã xong', `${over}/${data.debts.length}`, ratio(over, data.debts.length), over === data.debts.length ? 'Hết nợ' : `Còn ${data.debts.length - over} khoản`, free ? `Dự kiến hết nợ ${esc(free.name)}` : 'Chưa hết nợ trong 2027'],
+      ['Kỷ luật ghi chép', `${wrote}/${gone.length} ngày`, habit, !gone.length ? 'Chưa bắt đầu' : habit >= .9 ? 'Rất tốt' : habit >= .6 ? 'Khá, cố gắng ghi đều' : 'Cần ghi đều hơn', `Từ ${dm(data.days[0].date)}`],
+      soon ? [soon.from < today ? 'Sự kiện đang diễn ra' : 'Sự kiện sắp tới', esc(soon.name), null, String(soon.verdict || ''), `${dm(soon.from)}, dự tính ${vnd(soon.plan)}`] : ['Sự kiện sắp tới', 'Không có', null, '', ''],
+    ];
+    // Tháng đang xem
+    const ahead = days[0].date > today, upto = days.filter((d) => d.date <= today), living = m.living || 0, event = m.event || 0, got = m.income || 0;
+    const pace = add(upto, (d) => d.budget + potOf(d)), keep = ratio(add(days, toFund), got), logged = days.filter((d) => d.spent != null), bad = logged.filter((d) => d.diff < 0).length;
+    const monthly = [
+      ['Thu nhập', vnd(got), ratio(got, m.incomePlan), ahead ? 'Chưa tới' : got >= m.incomePlan ? 'Đủ như dự kiến' : 'Chưa nhận đủ', `Dự kiến ${vnd(m.incomePlan)}`],
+      ['Chi sinh hoạt, gồm ví tháng', vnd(living), ratio(living, m.livingPlan), ahead ? 'Chưa tới' : living <= pace ? 'Trong ngân sách' : `Vượt nhịp chi ${vnd(living - pace)}`, `Ngân sách ${vnd(m.livingPlan)}`, living > pace],
+      ['Chi sự kiện', vnd(event), m.eventPlan > 0 || event ? (m.eventPlan > 0 ? event / m.eventPlan : 1) : null, event > m.eventPlan ? `Vượt dự tính ${vnd(event - m.eventPlan)}` : m.eventPlan ? 'Trong dự tính' : 'Không có sự kiện', `Dự tính ${vnd(m.eventPlan)}`, event > m.eventPlan],
+      ['Tỷ lệ tích lũy', pct(keep), keep / .2, ahead ? 'Chưa tới' : keep >= .2 ? 'Đạt' : 'Chưa đạt', 'Mục tiêu 20% thu nhập'],
+      ['Ngày trong ngân sách', logged.length ? `${logged.length - bad}/${logged.length} ngày` : 'Chưa ghi', logged.length ? 1 - bad / logged.length : null, !logged.length ? (ahead ? 'Chưa tới' : 'Chưa ghi ngày nào') : bad ? `${bad} ngày vượt ngân sách` : 'Không ngày nào vượt', logged.length ? pct(1 - bad / logged.length) : ''],
+    ];
+    // Biểu đồ
+    let plan = 0, real = 0, early = 0, prepaid = 0; // early: tiền sự kiện đã chi trước ngày dự tính
+    const byDay = days.map((d, i) => {
+      plan += d.budget + d.eventPlan;
+      const past = d.date <= today, n = +d.date.slice(8), last = days.length - 1;
+      if (past) { real += (d.spent || 0) - total(d.raw.monthly); early += total(d.raw.eventAmt) - d.eventPlan; prepaid = real > plan ? Math.min(early, real - plan) : 0; }
+      return { plan, real: past ? real : null, bad: past && real - plan > Math.max(0, early), now: d.date === today, label: i === 0 || i === last || (n % 5 === 0 && i > 1 && i < last - 1) ? n : '', tip: `${dayName(d.date)}: ${past ? `đã chi ${vnd(real)}, ` : ''}ngân sách đến ngày này ${vnd(plan)}` };
+    });
+    const byMonth = (p, v, limit) => data.months.map((x, i) => ({ plan: x[p], real: x[v], bad: !!limit && x[v] > x[p], now: x === m0, label: esc(x.name.replace(/\/.*/, '')), minor: i % 2 === 1, tip: `${x.name}: ${x[v] == null ? '' : `thực tế ${vnd(x[v])}, `}kế hoạch ${vnd(x[p])}` }));
+    const dip = data.months.find((x, i) => i && x.savedPlan < data.months[i - 1].savedPlan);
+    // Từng khoản nợ
+    const payTo = (type) => add(data.days, (d) => (d.raw.pay1Type === type ? total(d.raw.pay1) : 0) + (d.raw.pay2Type === type ? total(d.raw.pay2) : 0));
+    const debts = data.debts.map((d) => {
+      const off = payTo('Tất toán ' + d.name), terms = d.monthly ? Math.min(d.periods, Math.round((d.paid - off) / d.monthly)) : 0;
+      return { ...d, terms, gain: off > 0 ? Math.max(0, (d.periods - terms) * d.monthly - off) : 0 };
+    });
+    const gain = add(debts, (d) => d.gain);
+    const COLS = [['Thu nhập', 'incomePlan', 'income'], ['Sinh hoạt', 'livingPlan', 'living', 1], ['Sự kiện', 'eventPlan', 'event', 1], [`Tích lũy ${fund}`, 'savedPlan', 'saved'], ['Nợ còn lại', 'debtPlan', 'debt']];
+    const at = document.querySelector('#v-tien-do .wide')?.scrollLeft || 0;
+    $('v-tien-do').innerHTML = `<div class="cd head pg"><div><h1>Tiến độ kế hoạch</h1><p class="mute">Kịch bản "${esc(data.scenario.name)}". ${free ? `Dự kiến hết nợ vào ${esc(free.name)}.` : 'Chưa trả hết nợ trong 2027.'}</p></div>
+        <div class="pager"><button class="arrow" data-month="${month - 1}" aria-label="Tháng trước" ${month ? '' : 'disabled'}>←</button><b>${esc(m.name)}</b><button class="arrow" data-month="${month + 1}" aria-label="Tháng sau" ${month < data.months.length - 1 ? '' : 'disabled'}>→</button></div></div>
+      <div class="g2"><div class="cd"><h2>Cả kế hoạch, đến hôm nay</h2>${whole.map(goal).join('')}</div>
+        <div class="cd"><h2>Tháng ${esc(m.name.replace(/^T/, ''))}</h2>${monthly.map(goal).join('')}</div></div>
+      <div class="g2">${planChart(`Lũy kế chi trong ${m.name}`, `Cộng dồn từng ngày, gồm sự kiện, không gồm ví tháng.${prepaid > 0 ? ` Cột cao hơn đường vì đã chi trước ${vnd(early)} cho sự kiện.` : ''}`, byDay)}
+        ${planChart('Chi sinh hoạt theo tháng', 'Gồm ví tháng, không gồm sự kiện', byMonth('livingPlan', 'living', 1), 1)}
+        ${planChart(`Tích lũy ${fund}`, `Số dư cuối mỗi tháng.${dip ? ` ${dip.name} giảm vì rút quỹ ra dùng theo kế hoạch.` : ''}`, byMonth('savedPlan', 'saved'))}
+        ${planChart('Nợ còn lại', 'Cuối mỗi tháng, theo sổ trả nợ', byMonth('debtPlan', 'debt'))}</div>
+      <div class="cd"><div class="row"><h2>Tiến độ trả từng khoản nợ</h2><b>Đã trả ${pct(1 - ratio(left, all))}</b></div><div class="owes">${debts.map((d) => goal([d.name, vnd(d.left), d.total ? 1 - d.left / d.total : 0, d.status, `${d.paid ? `Đã trả ${vnd(d.paid)} trong` : 'Tổng'} ${vnd(d.total)}${d.periods > 1 ? `, ${d.terms}/${d.periods} kỳ` : ''}${d.gain ? `, bớt lãi ${vnd(d.gain)}` : ''}`])).join('')}</div>
+        ${gain ? `<p class="hint" style="margin-top:10px">Tất toán sớm đã bớt được ${vnd(gain)} tiền lãi.</p>` : ''}</div>
+      <div class="cd"><h2>Kế hoạch và thực tế theo tháng</h2><div class="wide" tabindex="0" role="region" aria-label="Bảng kế hoạch và thực tế theo tháng"><table><thead><tr><th rowspan="2">Tháng</th>${COLS.map((c) => `<th colspan="2" scope="colgroup">${esc(c[0])}</th>`).join('')}</tr><tr>${COLS.map(() => '<th>Kế hoạch</th><th>Thực tế</th>').join('')}</tr></thead>
+        <tbody>${data.months.map((x) => `<tr class="${x === m ? 'on' : ''}"><th scope="row">${esc(x.name)}</th>${COLS.map(([, p, v, cap]) => `<td>${num(x[p])}</td><td class="${cap && x[v] > x[p] ? 'red' : ''}">${x[v] == null ? '' : num(x[v])}</td>`).join('')}</tr>`).join('')}</tbody></table></div><p class="hint" style="margin-top:10px">Ô trống là tháng chưa tới.</p></div>`;
+    document.querySelector('#v-tien-do .wide').scrollLeft = at;
+    $('v-tien-do').querySelectorAll('.run').forEach((f) => chartTips(f.querySelector('.plot'), f.querySelector('figcaption')));
   }
 
   /* ---------- Tiền & nợ ---------- */

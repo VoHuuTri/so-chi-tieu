@@ -2,7 +2,7 @@
 :root{
   color-scheme:light;
   --bg:#eff6f4; --card:#fafdfc; --soft:#d9eae5; --main:#bedbd3; --line:#d2e3de; --edge:#b3cdc6;
-  --ink:#2d4441; --mute:#546b67; --acc:#3d756d; --onacc:#fff; --sand:#f0e0d3; --leaf:#e4e8d2; --red:#a04a40;
+  --ink:#2d4441; --mute:#546b67; --acc:#3d756d; --onacc:#fff; --sand:#f0e0d3; --leaf:#e4e8d2; --red:#a04a40; --plan:#b9855c;
   --gap:clamp(12px,1.6vw,20px); --side:max(16px,4vw,calc((100vw - 1240px)/2));
 }
 *{box-sizing:border-box;min-width:0}
@@ -130,6 +130,20 @@ fieldset{border:0;margin:14px 0 0;padding:0}legend{font-size:15px;color:var(--mu
 .dot{flex:none;width:9px;height:9px;border-radius:50%;border:2px solid var(--acc)}
 .key .dot{width:10px;height:10px;border-radius:50%;background:none}
 
+/* Tiến độ */
+.pg{margin:0;flex-wrap:wrap}.pg .pager b{min-width:84px;text-align:center}
+.pc{margin-top:22px}.pc .plot{height:210px;margin-left:42px}.pc .ax{margin:4px 0 0 42px}
+.tick{position:absolute;left:0;right:0;border-top:1px solid var(--line)}.tick em{position:absolute;right:100%;top:0;transform:translateY(-50%);padding-right:8px;font-style:normal;font-size:13px;color:var(--mute);white-space:nowrap}
+.pc .plot button{display:flex;align-items:flex-end;justify-content:center;gap:2px;border-radius:0}
+.pc s{flex:1;max-width:24px;margin:0 12%;border-radius:4px 4px 0 0;background:var(--acc)}.pc s.p{background:var(--plan)}.pc s.bad{background:var(--red)}
+.pc s:not(:only-child){margin:0}.pc .plot button:has(s+s){padding:0 2px}.pc s+s,.pc s:has(+s){max-width:15px}
+.pc svg{pointer-events:none}.pc polyline{fill:none;stroke:var(--plan);stroke-width:2.5;stroke-linejoin:round;stroke-linecap:round;vector-effect:non-scaling-stroke}
+.key .ln{height:3px;border-radius:3px}.pc figcaption{margin-top:6px;min-height:21px}
+.owes{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:0 clamp(20px,4vw,52px)}.owes{margin-top:12px}.owes .debt.debt{border-top:1px solid var(--line)}
+.wide{overflow-x:auto;margin-top:8px}.wide table{min-width:1020px;border-collapse:separate;border-spacing:0}.wide th:first-child{position:sticky;left:0;background:var(--card);padding-right:12px}
+.wide thead tr:last-child th:first-child{position:static;text-align:right;padding-left:10px}.wide [colspan]{font-weight:600;color:var(--ink)}.wide thead th{padding-block:5px}
+.wide td:nth-child(even){color:var(--mute)}.wide td:nth-child(odd){font-weight:600}.wide .on th,.wide .on td{background:var(--soft)}
+
 /* Tiền và nợ */
 .debt{padding:13px 0;border-top:1px solid var(--line);display:grid;gap:7px}.debt:first-of-type{border-top:0}
 .months{display:flex;align-items:flex-end;gap:clamp(2px,.7vw,10px);height:clamp(190px,22vw,270px)}
@@ -157,7 +171,8 @@ dialog h2{font-size:22px;margin-bottom:6px}dialog h3{margin:22px 0 0}dialog .act
   .g3,.g2,.st{grid-template-columns:minmax(0,1fr);grid-template-rows:none}
   .tl span{height:60px}.tl button{flex-basis:42px}
   nav{position:fixed;z-index:4;inset:auto 0 0;background:var(--card);border-top:1px solid var(--line);padding:6px 8px calc(6px + env(safe-area-inset-bottom));justify-content:space-around}
-  nav a{padding:10px 12px}nav a[aria-current]{color:var(--acc)}
+  nav a{padding:10px 8px;font-size:15px}.owes{grid-template-columns:minmax(0,1fr)}.ax .minor{display:none}
+  nav a[aria-current]{color:var(--acc)}
   header{padding-block:8px 4px}
   .page{padding-bottom:calc(84px + env(safe-area-inset-bottom))}#v-ngay{padding-bottom:calc(150px + env(safe-area-inset-bottom))}
   #open-entry{display:block;position:fixed;z-index:3;inset:auto 16px calc(70px + env(safe-area-inset-bottom));width:auto;box-shadow:0 6px 20px rgb(30 52 48/.22)}
@@ -169,5 +184,6 @@ dialog h2{font-size:22px;margin-bottom:6px}dialog h3{margin:22px 0 0}dialog .act
   #toast{bottom:calc(76px + env(safe-area-inset-bottom))}.day #toast{bottom:calc(130px + env(safe-area-inset-bottom))}
 }
 @keyframes u{from{transform:translateY(40px);opacity:0}}
+@media(max-width:360px){nav{padding-inline:2px}nav a{padding-inline:6px;font-size:14px}}
 @media(max-width:480px){.months button:nth-child(even) span{visibility:hidden}}
 @media(prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
