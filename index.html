@@ -1,0 +1,74 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="robots" content="noindex, nofollow">
+<meta name="referrer" content="no-referrer">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; img-src 'self'; connect-src https://script.google.com https://script.googleusercontent.com; form-action 'none'; base-uri 'none'">
+<meta name="theme-color" content="#f8eabb" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#38321d" media="(prefers-color-scheme: dark)">
+<title>Sổ chi tiêu</title>
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Be+Vietnam+Pro:wght@400;600&family=MuseoModerno:wght@600;700&display=swap">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header>
+  <a class="logo" href="#ngay">Sổ chi tiêu</a>
+  <nav id="nav" aria-label="Các trang" hidden>
+    <a href="#ngay">Ngày</a><a href="#lich">Lịch</a><a href="#tien">Tiền &amp; nợ</a><a href="#su-kien">Sự kiện</a>
+  </nav>
+  <button id="sync" class="quiet" hidden>Tải lại</button>
+  <button id="open-settings" class="quiet" hidden>Cài đặt</button>
+</header>
+
+<main>
+  <section id="v-setup" class="band hero" hidden>
+    <form id="setup" class="paper" novalidate>
+      <h1>Kết nối với Google Sheet</h1>
+      <p>Trang này không chứa số liệu nào. Dán địa chỉ ứng dụng web và khóa lấy từ Apps Script, chúng chỉ được lưu trên máy này.</p>
+      <label for="su-url">Địa chỉ ứng dụng web</label>
+      <input id="su-url" type="url" inputmode="url" autocomplete="off" spellcheck="false" placeholder="https://script.google.com/macros/s/…/exec">
+      <label for="su-key">Khóa</label>
+      <input id="su-key" type="password" autocomplete="off" spellcheck="false">
+      <p class="err" id="su-err" role="alert"></p>
+      <button class="main">Kết nối</button>
+    </form>
+  </section>
+
+  <section id="v-ngay" hidden>
+    <div class="band hero">
+      <div id="day"></div>
+      <form id="entry" class="paper" novalidate>
+        <div class="seg" role="radiogroup" aria-label="Loại giao dịch">
+          <label><input type="radio" name="kind" value="spend" checked><span>Chi</span></label>
+          <label><input type="radio" name="kind" value="income"><span>Thu</span></label>
+          <label><input type="radio" name="kind" value="pay"><span>Trả nợ</span></label>
+          <label><input type="radio" name="kind" value="move"><span>Chuyển</span></label>
+        </div>
+        <label for="amount">Số tiền</label>
+        <input id="amount" class="amount" inputmode="text" autocomplete="off" placeholder="0" aria-describedby="amount-hint">
+        <p class="hint" id="amount-hint">Gõ được 110000, 110k hoặc 1,5tr</p>
+        <div id="fields"></div>
+        <label for="note">Ghi chú</label>
+        <input id="note" maxlength="300" autocomplete="off">
+        <p class="err" id="entry-err" role="alert"></p>
+        <button class="main" id="entry-go">Ghi vào sổ</button>
+      </form>
+    </div>
+    <div class="band" id="day-more"></div>
+  </section>
+
+  <section id="v-lich" class="band" hidden></section>
+  <section id="v-tien" hidden></section>
+  <section id="v-su-kien" class="band" hidden></section>
+</main>
+
+<dialog id="dlg"></dialog>
+<div id="toast" role="status" hidden></div>
+<noscript><p class="band">Trang này cần bật JavaScript.</p></noscript>
+<script src="app.js"></script>
+</body>
+</html>

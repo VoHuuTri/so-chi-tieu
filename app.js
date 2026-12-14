@@ -1,0 +1,487 @@
+'use strict';
+/* Sổ chi tiêu: đọc và ghi Google Sheet qua Apps Script. Không có số liệu hay khóa nào nằm trong file này. */
+{
+  const $ = (id) => document.getElementById(id);
+  const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  const LOCAL = ['localhost', '127.0.0.1'].includes(location.hostname);
+
+  /* ---------- Định dạng ---------- */
+  const num = (n) => Math.round(n).toLocaleString('vi-VN').replace('-', '−');
+  const vnd = (n) => num(n) + 'đ';
+  const short = (n) => {
+    const a = Math.abs(n), s = n < 0 ? '−' : '';
+    if (a >= 1e6) return s + (a / 1e6).toLocaleString('vi-VN', { maximumFractionDigits: 1 }) + 'tr';
+    return s + Math.round(a / 1e3) + (a ? 'k' : '');
+  };
+  const pad = (n) => String(n).padStart(2, '0');
+  const isoToday = () => { const d = new Date(); return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`; };
+  const DOW = ['CN', 'T2', 'T3', 'T4', 'T5', 'T6', 'T7'];
+  const dow = (iso) => new Date(iso + 'T12:00:00').getDay();
+  const dm = (iso) => `${+iso.slice(8)}/${+iso.slice(5, 7)}`;
+  const dayName = (iso) => `${DOW[dow(iso)]}, ${dm(iso)}`;
+
+  /** "110.000", "110k", "1,5tr" -> số nguyên đồng; không hiểu được -> NaN */
+  const parseMoney = (text) => {
+    const s = String(text).toLowerCase().replace(/[\sđ]/g, '');
+    const m = /^(\d+(?:[.,]\d+)?)(k|tr|triệu|m)$/.exec(s);
+    if (m) return Math.round(parseFloat(m[1].replace(',', '.')) * (m[2] === 'k' ? 1e3 : 1e6));
+    if (/^\d+$/.test(s) || /^\d{1,3}([.,]\d{3})+$/.test(s)) return Number(s.replace(/[.,]/g, ''));
+    return NaN;
+  };
+  const isSum = (c) => /^=?\d+(\.\d+)?(\+\d+(\.\d+)?)*$/.test(String(c).replace(/\s/g, ''));
+  const total = (c) => {
+    c = String(c ?? '').replace(/\s/g, '');
+    return c && isSum(c) ? c.replace(/^=/, '').split('+').reduce((a, b) => a + Number(b), 0) : 0;
+  };
+
+  /* ---------- Lưu trên máy ---------- */
+  const store = {
+    get(k) { try { return JSON.parse(localStorage.getItem('so:' + k)); } catch { return null; } },
+    set(k, v) { try { localStorage.setItem('so:' + k, JSON.stringify(v)); } catch { /* chế độ riêng tư */ } },
+    clear() { ['cfg', 'data', 'pending'].forEach((k) => localStorage.removeItem('so:' + k)); },
+  };
+  let cfg = store.get('cfg'), data = null, date = isoToday(), month = null, seq = 0, busy = false, seenDay = date;
+
+  /* ---------- Nói chuyện với Apps Script ---------- */
+  const okUrl = (u) => /^https:\/\/script\.google\.com\/(a\/macros\/[\w.-]+|macros)\/s\/[\w-]+\/exec$/.test(u) || (LOCAL && u === location.origin + '/exec');
+
+  async function call(body, c = cfg) {
+    let text;
+    try {
+      // Thân là chuỗi thường nên trình duyệt không gửi yêu cầu dò trước (Apps Script không trả lời được)
+      const r = await fetch(c.url, { method: 'POST', body: JSON.stringify({ ...body, key: c.key }), signal: AbortSignal.timeout(60000) });
+      text = await r.text();
+    } catch {
+      throw Object.assign(new Error('Không kết nối được. Kiểm tra mạng, hoặc quyền truy cập của bản triển khai phải là "Bất kỳ ai".'), { code: 'net' });
+    }
+    let o;
+    try { o = JSON.parse(text); } catch {
+      throw Object.assign(new Error('Google trả về trang lỗi thay vì dữ liệu. Kiểm tra lại bản triển khai Apps Script.'), { code: 'net' });
+    }
+    if (!o.ok) throw Object.assign(new Error(o.message), { code: o.code });
+    return o;
+  }
+
+  function accept(d) { data = d; store.set('data', d); render(); }
+
+  async function refresh(loud) {
+    const mine = ++seq;
+    $('sync').textContent = 'Đang tải…';
+    try {
+      const o = await call({ action: 'load' });
+      if (mine === seq) { accept(o.data); if (loud) toast('Đã tải số liệu mới nhất từ sheet'); }
+    } catch (e) {
+      if (mine === seq) {
+        if (e.code === 'auth') return showSetup(e.message);
+        if (!data) return showSetup(e.message);
+        toast(e.message, 'Thử lại', () => refresh(true));
+      }
+    } finally { if (mine === seq) $('sync').textContent = 'Tải lại'; }
+  }
+
+  /** Ghi một thao tác. Mỗi lần có mã riêng: gửi lại cùng mã thì sheet không ghi hai lần. */
+  async function write(body, done, req = { ...body, id: crypto.randomUUID() }) {
+    if (busy) throw new Error('Đang ghi khoản trước, chờ một chút.');
+    busy = true; ++seq;
+    $('sync').textContent = 'Đang ghi…';
+    store.set('pending', { req, at: Date.now() });
+    try {
+      const o = await call(req);
+      store.set('pending', null);
+      ++seq;
+      accept(o.data);
+      toast(done, o.undo && 'Hoàn tác', o.undo && (() => write({ action: 'undo', target: o.undo }, 'Đã hoàn tác').catch((e) => toast(e.message))));
+    } catch (e) {
+      if (e.code === 'net') {
+        toast('Mất kết nối, chưa rõ đã ghi được chưa.', 'Gửi lại', () => write(null, done, req).then(resetEntry, () => {}));
+        e.message = 'Mất kết nối. Bấm "Gửi lại" ở cuối màn hình, khoản này sẽ không bị ghi hai lần.';
+      } else store.set('pending', null);
+      throw e;
+    } finally { busy = false; $('sync').textContent = 'Tải lại'; }
+  }
+
+  let toastTimer;
+  function toast(text, label, act) {
+    const t = $('toast');
+    t.innerHTML = `<span>${esc(text)}</span>` + (label ? `<button>${esc(label)}</button>` : '<button aria-label="Đóng">Đóng</button>');
+    t.hidden = false;
+    t.querySelector('button').onclick = () => { t.hidden = true; if (act) act(); };
+    clearTimeout(toastTimer);
+    if (label !== 'Gửi lại') toastTimer = setTimeout(() => { t.hidden = true; }, label ? 12000 : 5000);
+  }
+
+  /* ---------- Điều hướng ---------- */
+  const VIEWS = ['ngay', 'lich', 'tien', 'su-kien'];
+  const tab = () => (VIEWS.includes(location.hash.slice(1)) ? location.hash.slice(1) : 'ngay');
+
+  function showSetup(message) {
+    for (const v of VIEWS) $('v-' + v).hidden = true;
+    for (const x of ['nav', 'sync', 'open-settings']) $(x).hidden = true;
+    $('v-setup').hidden = false;
+    if (cfg) { $('su-url').value = cfg.url; $('su-key').value = cfg.key; }
+    $('su-err').textContent = message || '';
+  }
+
+  const dayOf = (iso) => data.days.find((d) => d.date === iso);
+
+  function render(slide) {
+    if (!data) return;
+    if (!dayOf(date)) date = date < data.days[0].date ? data.days[0].date : data.days[data.days.length - 1].date;
+    if (month == null) month = dayOf(date).month;
+    $('v-setup').hidden = true;
+    for (const x of ['nav', 'sync', 'open-settings']) $(x).hidden = false;
+    const t = tab();
+    for (const v of VIEWS) $('v-' + v).hidden = v !== t;
+    for (const a of $('nav').children) a.hash === '#' + t ? a.setAttribute('aria-current', 'page') : a.removeAttribute('aria-current');
+    ({ ngay: () => renderDay(slide), lich: renderCal, tien: renderMoney, 'su-kien': renderEvents })[t]();
+  }
+
+  function goDay(iso, slide) { if (dayOf(iso)) { date = iso; month = dayOf(iso).month; render(slide); } }
+
+  /* ---------- Ngày ---------- */
+  function renderDay(slide) {
+    const d = dayOf(date), i = data.days.indexOf(d), r = d.raw, isToday = date === data.today;
+    const living = total(r.mb) + total(r.momo) + total(r.cash) - total(r.monthly) - total(r.eventAmt);
+    // Hôm nay lấy số của sheet, vì sheet trừ cả phần đã vượt những ngày trước
+    const limit = isToday ? data.money.maxToday : d.budget;
+    const left = isToday ? data.money.leftToday : d.budget - living;
+    const word = date < data.today ? (left < 0 ? 'Đã vượt ngân sách' : 'Còn dư') : left < 0 ? 'Đã vượt' : isToday ? 'Hôm nay còn được tiêu' : 'Được tiêu';
+    $('day').innerHTML = `
+      <div class="pager">
+        <button class="arrow" data-day="${i - 1}" aria-label="Ngày trước" ${i ? '' : 'disabled'}>←</button>
+        <h1>${esc(dayName(date))}${isToday ? ' · hôm nay' : ''}</h1>
+        <button class="arrow" data-day="${i + 1}" aria-label="Ngày sau" ${i < data.days.length - 1 ? '' : 'disabled'}>→</button>
+      </div>
+      <div class="${slide ? 'slide-' + slide : ''}">
+        <p class="lead">${word}</p>
+        <p class="big ${left < 0 ? 'red' : ''}">${num(Math.abs(left))}<small>đ</small></p>
+        <div class="bar"><i class="${left < 0 ? 'over' : ''}" style="width:${limit > 0 ? Math.min(100, living / limit * 100) : living > 0 ? 100 : 0}%"></i></div>
+        <div class="row" style="margin-top:8px"><span>Đã tiêu ${vnd(living)}</span><span>Ngân sách ${vnd(limit)}</span></div>
+        ${d.due || d.eventPlan || d.incomePlan || d.hint ? `<div class="due">
+          ${d.due ? `<div class="row"><b>Khoản cố định</b><b>${vnd(d.due)}</b></div>${d.dueText ? `<p>${esc(d.dueText)}</p>` : ''}` : ''}
+          ${d.incomePlan ? `<div class="row"><b>Thu nhập dự kiến</b><b>${vnd(d.incomePlan)}</b></div>` : ''}
+          ${d.eventPlan ? `<div class="row"><b>Sự kiện dự tính</b><b>${vnd(d.eventPlan)}</b></div>` : ''}
+          ${d.hint ? `<p class="soft">${esc(d.hint)}</p>` : ''}</div>` : ''}
+        ${isToday || !dayOf(data.today) ? '' : '<button class="today" data-today>Về hôm nay</button>'}
+      </div>`;
+    $('entry-go').textContent = `Ghi vào ${dayName(date)}`;
+    if (!$('fields').innerHTML) drawFields(); else syncEvents();
+
+    const rows = [], add = (a, b, c) => rows.push(`<li><span>${esc(a)}${b ? `<small>${esc(b)}</small>` : ''}</span><span>${c}</span></li>`);
+    if (total(r.mb)) add('Chi từ MB Bank', '', vnd(total(r.mb)));
+    if (total(r.momo)) add('Chi từ Momo trả sau', 'Cộng vào nợ Momo Paylater', vnd(total(r.momo)));
+    if (total(r.cash)) add('Chi tiền mặt', '', vnd(total(r.cash)));
+    if (total(r.monthly)) add('Trong đó thuộc ví tháng', 'Không tính vào ngân sách ngày', vnd(total(r.monthly)));
+    if (total(r.eventAmt)) add('Trong đó thuộc sự kiện', r.eventName, vnd(total(r.eventAmt)));
+    if (total(r.income)) add('Thu: ' + (r.incomeType || ''), 'Vào ' + (r.incomeTo || ''), '+' + vnd(total(r.income)));
+    for (const p of ['pay1', 'pay2']) if (total(r[p])) add('Trả ' + (r[p + 'Type'] || ''), 'Từ ' + (r[p + 'From'] || 'tài khoản ngoài sổ'), vnd(total(r[p])));
+    if (total(r.move)) add('Chuyển tiền', `${r.moveFrom} → ${r.moveTo}`, vnd(total(r.move)));
+    const m = data.months[d.month];
+    $('day-more').innerHTML = `<div class="split">
+      <div><div class="head"><h2>Đã ghi trong ngày</h2><button data-edit>Sửa ngày này</button></div>
+        ${rows.length ? `<ul class="list">${rows.join('')}</ul>` : '<p class="soft">Chưa có khoản nào. Ghi khoản đầu tiên ở khung phía trên.</p>'}
+        ${r.note ? `<p style="margin-top:14px">Ghi chú: ${esc(r.note)}</p>` : ''}</div>
+      <div><div class="head" style="min-height:44px"><h2>Tiêu trong ${esc(m.name)}</h2></div>
+        ${meter('Sinh hoạt', m.living || 0, m.livingPlan)}${m.eventPlan || m.event ? meter('Sự kiện', m.event || 0, m.eventPlan) : ''}
+        ${d.run != null ? `<p style="margin-top:14px">Tính đến hết ngày này, tháng đang ${d.run < 0 ? `<b class="red">vượt ${vnd(-d.run)}</b>` : `<b>dư ${vnd(d.run)}</b>`} so với ngân sách từng ngày.</p>` : ''}</div>
+    </div>`;
+  }
+
+  const meter = (name, used, plan) => `<div class="debt"><div class="row"><b>${esc(name)}</b><span>${vnd(used)} / ${vnd(plan)}</span></div>
+    <div class="bar"><i class="${used > plan ? 'over' : ''}" style="width:${plan > 0 ? Math.min(100, used / plan * 100) : used ? 100 : 0}%"></i></div></div>`;
+
+  /* ---------- Khung nhập ---------- */
+  const opts = (list, sel, blank) => (blank != null ? `<option value="">${esc(blank)}</option>` : '') + list.map((x) => `<option ${x === sel ? 'selected' : ''}>${esc(x)}</option>`).join('');
+  const select = (id, label, list, sel, blank) => `<div><label for="${id}">${label}</label><select id="${id}">${opts(list, sel, blank)}</select></div>`;
+  const chips = (name, label, list, sel) => `<fieldset><legend>${label}</legend><div class="chips">${list.map(([v, t]) => `<label><input type="radio" name="${name}" value="${v}" ${v === sel ? 'checked' : ''}><span>${t}</span></label>`).join('')}</div></fieldset>`;
+  const kind = () => document.querySelector('[name=kind]:checked').value;
+  const picked = (n) => document.querySelector(`[name=${n}]:checked`)?.value;
+  const OUTSIDE = 'Ngân hàng khác, ngoài sổ';
+
+  function drawFields() {
+    const L = data.lists, last = store.get('last') || {};
+    $('fields').innerHTML = {
+      spend: () => chips('acc', 'Trả bằng', [['mb', 'MB Bank'], ['momo', 'Momo trả sau'], ['cash', 'Tiền mặt']], last.acc || 'mb')
+        + chips('purpose', 'Tính vào', [['normal', 'Sinh hoạt'], ['monthly', 'Ví tháng'], ['event', 'Sự kiện']], 'normal')
+        + '<p class="hint" id="purpose-hint" style="margin-top:6px"></p><div id="ev-wrap" hidden></div>',
+      income: () => `<div class="two">${select('in-type', 'Loại thu', L.incomeTypes, 'Lương')}${select('in-acc', 'Vào tài khoản', L.accounts, 'MB Bank')}</div>`,
+      pay: () => `<div class="two">${select('pay-type', 'Trả khoản', L.payTypes, null, 'Chọn khoản')}${select('pay-from', 'Trả từ', L.accounts, 'MB Bank', OUTSIDE)}</div><p class="hint" id="pay-hint" style="margin-top:6px"></p>`,
+      move: () => `<div class="two">${select('mv-from', 'Từ', L.accounts, 'MB Bank')}${select('mv-to', 'Đến', L.accounts, 'BIDV')}</div>`,
+    }[kind()]();
+    syncEvents();
+  }
+
+  /** Cập nhật danh sách sự kiện và dòng giải thích mà không xóa chữ đang gõ */
+  function syncEvents() {
+    const w = $('ev-wrap');
+    if (!w) return;
+    const p = picked('purpose'), keep = $('ev-name')?.value;
+    $('purpose-hint').textContent = { normal: 'Trừ vào ngân sách của ngày.', monthly: 'Điện thoại, đăng ký số, học lái, mua sắm… Không trừ ngân sách ngày.', event: 'Trừ vào dự tính của sự kiện, không trừ ngân sách ngày.' }[p];
+    w.hidden = p !== 'event';
+    if (p !== 'event') return;
+    const near = data.events.find((e) => e.to >= date);
+    w.innerHTML = data.lists.events.length ? select('ev-name', 'Sự kiện', data.lists.events, keep || near?.name) : '<p class="err">Chưa có sự kiện nào. Thêm ở trang Sự kiện trước.</p>';
+  }
+
+  function resetEntry() { $('amount').value = ''; $('note').value = ''; $('entry-err').textContent = ''; }
+
+  $('entry').addEventListener('change', (e) => {
+    if (e.target.name === 'kind') { $('entry-err').textContent = ''; drawFields(); }
+    if (e.target.name === 'purpose') syncEvents();
+    if (e.target.id === 'pay-type') {
+      const d = data.debts.find((x) => x.name === e.target.value);
+      if (d) {
+        const due = d.name === 'Momo Paylater' ? d.left : Math.min(d.monthly, d.left);
+        $('pay-hint').textContent = `Còn nợ ${vnd(d.left)}, kỳ này ${vnd(due)}.`;
+        if (!$('amount').value && due > 0) $('amount').value = num(due);
+      } else $('pay-hint').textContent = '';
+    }
+  });
+
+  const tidyMoney = (el) => { const n = parseMoney(el.value); if (n >= 0) el.value = num(n); };
+  document.addEventListener('focusout', (e) => { if (e.target.matches?.('.amount,.money')) tidyMoney(e.target); });
+
+  $('entry').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const err = $('entry-err'), amount = parseMoney($('amount').value), k = kind(), note = $('note').value.trim();
+    err.textContent = '';
+    if (!(amount > 0)) { err.textContent = 'Nhập số tiền lớn hơn 0, ví dụ 45k.'; $('amount').focus(); return; }
+    const q = { action: k, date, amount, note };
+    if (k === 'spend') {
+      Object.assign(q, { account: picked('acc'), purpose: picked('purpose') });
+      if (q.purpose === 'event') { q.event = $('ev-name')?.value; if (!q.event) { err.textContent = 'Chọn sự kiện.'; return; } }
+      store.set('last', { acc: q.account });
+    }
+    if (k === 'income') Object.assign(q, { type: $('in-type').value, account: $('in-acc').value });
+    if (k === 'pay') { Object.assign(q, { type: $('pay-type').value, account: $('pay-from').value }); if (!q.type) { err.textContent = 'Chọn khoản cần trả.'; return; } }
+    if (k === 'move') { Object.assign(q, { from: $('mv-from').value, to: $('mv-to').value }); if (q.from === q.to) { err.textContent = 'Hai tài khoản đang trùng nhau.'; return; } }
+    const b = $('entry-go');
+    b.disabled = true; b.textContent = 'Đang ghi…';
+    try {
+      await write(q, `Đã ghi ${vnd(amount)} vào ${dayName(q.date)}`);
+      resetEntry();
+      if (k === 'pay') drawFields();
+    } catch (x) { err.textContent = x.message; } finally { b.disabled = false; b.textContent = `Ghi vào ${dayName(date)}`; }
+  });
+
+  /* ---------- Sửa cả ngày ---------- */
+  function editDay() {
+    const d = dayOf(date), r = d.raw, L = data.lists, forDate = date;
+    const money = (f, label) => {
+      const raw = r[f] || '', ok = !raw || isSum(raw);
+      return `<div><label for="f-${f}">${label}</label><input id="f-${f}" data-f="${f}" autocomplete="off" inputmode="text" value="${esc(raw.replace(/^=/, ''))}" ${ok ? '' : 'disabled title="Ô này chứa công thức riêng, sửa trong Google Sheet"'}></div>`;
+    };
+    const pick = (f, label, list, blank = 'Để trống') => `<div><label for="f-${f}">${label}</label><select id="f-${f}" data-f="${f}">${opts(list.includes(r[f]) || !r[f] ? list : [...list, r[f]], r[f], blank)}</select></div>`;
+    dialog(`<h2>Sửa ${esc(dayName(date))}</h2>
+      <p class="hint">Nhiều khoản trong một ô thì cộng lại, ví dụ 40000+25000. Xóa trống để bỏ.</p>
+      <h3>Chi tiêu</h3><div class="two">${money('mb', 'MB Bank')}${money('momo', 'Momo trả sau')}${money('cash', 'Tiền mặt')}${money('monthly', 'Trong đó ví tháng')}${money('eventAmt', 'Trong đó sự kiện')}${pick('eventName', 'Sự kiện', L.events)}</div>
+      <h3>Thu nhập</h3><div class="two">${money('income', 'Số tiền')}${pick('incomeType', 'Loại thu', L.incomeTypes)}${pick('incomeTo', 'Vào tài khoản', L.accounts)}</div>
+      <h3>Trả nợ và khoản cố định</h3><div class="two">${['pay1', 'pay2'].map((p, i) => money(p, `Khoản ${i + 1}`) + pick(p + 'Type', 'Loại', L.payTypes) + pick(p + 'From', 'Trả từ', L.accounts, OUTSIDE) + '<div></div>').join('')}</div>
+      <h3>Chuyển tiền</h3><div class="two">${money('move', 'Số tiền')}<div></div>${pick('moveFrom', 'Từ', L.accounts)}${pick('moveTo', 'Đến', L.accounts)}</div>
+      <label for="f-note">Ghi chú</label><textarea id="f-note" data-f="note" rows="3" maxlength="1000">${esc(r.note)}</textarea>`, 'Lưu ngày này', async (box) => {
+      const changes = {}, base = {};
+      for (const el of box.querySelectorAll('[data-f]')) {
+        if (el.disabled) continue;
+        const f = el.dataset.f, was = r[f] || '';
+        let v = el.value.trim();
+        if (el.tagName === 'INPUT') {
+          if (v) {
+            const parts = v.replace(/^=/, '').split('+').map(parseMoney);
+            if (parts.some((n) => !(n >= 0))) { el.focus(); throw new Error('Số tiền chưa đúng: ' + v); }
+            v = parts.join('+');
+          }
+          if (v === was.replace(/^=/, '').replace(/\s/g, '')) continue;
+        } else if (v === was.trim()) continue;
+        changes[f] = v; base[f] = was;
+      }
+      if (!Object.keys(changes).length) return;
+      await write({ action: 'saveDay', date: forDate, changes, base }, `Đã lưu ${dayName(forDate)}`);
+    });
+  }
+
+  function dialog(html, ok, save) {
+    const g = $('dlg');
+    g.innerHTML = `<form novalidate>${html}<p class="err" role="alert" style="margin-top:14px"></p><div class="acts"><button type="button" data-close>${ok ? 'Hủy' : 'Đóng'}</button>${ok ? `<button class="main">${ok}</button>` : ''}</div></form>`;
+    const form = g.firstChild;
+    g.querySelector('[data-close]').onclick = () => g.close();
+    form.onsubmit = async (e) => {
+      e.preventDefault();
+      if (!save) return;
+      const b = g.querySelector('.acts .main'), err = form.querySelector('.acts').previousElementSibling;
+      b.disabled = true; b.textContent = 'Đang ghi…'; err.textContent = '';
+      try { await save(form); if (g.firstChild === form) g.close(); } catch (x) { err.textContent = x.message; b.disabled = false; b.textContent = ok; }
+    };
+    if (!g.open) g.showModal();
+  }
+
+  /* ---------- Lịch ---------- */
+  function renderCal() {
+    const days = data.days.filter((d) => d.month === month), m = data.months[month];
+    const lead = (dow(days[0].date) + 6) % 7;
+    $('v-lich').innerHTML = `<div class="pager" style="max-width:520px;margin:auto">
+        <button class="arrow" data-month="${month - 1}" aria-label="Tháng trước" ${month ? '' : 'disabled'}>←</button>
+        <h1>${esc(m.name)}</h1>
+        <button class="arrow" data-month="${month + 1}" aria-label="Tháng sau" ${month < data.months.length - 1 ? '' : 'disabled'}>→</button></div>
+      <div class="cal">${['T2', 'T3', 'T4', 'T5', 'T6', 'T7', 'CN'].map((x) => `<b>${x}</b>`).join('')}${'<span></span>'.repeat(lead)}
+      ${days.map((d) => {
+        const has = d.spent != null, bad = has && d.diff < 0;
+        const label = `${dayName(d.date)}: ${has ? 'đã chi ' + vnd(d.spent) : 'ngân sách ' + vnd(d.budget)}${bad ? ', vượt ngân sách' : ''}${d.due ? ', có khoản cố định ' + vnd(d.due) : ''}${d.eventPlan ? ', có sự kiện' : ''}`;
+        return `<button data-open="${d.date}" aria-label="${esc(label)}" class="${has ? 'done' : ''} ${bad ? 'bad' : ''} ${d.date === data.today ? 'now' : ''}"><span>${+d.date.slice(8)}<span class="dots">${d.due ? '<i class="dot"></i>' : ''}${d.eventPlan ? '<i class="dot ev"></i>' : ''}</span></span><span>${short(has ? d.spent : d.budget)}</span></button>`;
+      }).join('')}</div>
+      <div class="key"><span>Ô có màu: số đã chi</span><span>Ô trống: ngân sách</span><span class="red">Đỏ: vượt ngân sách ngày</span><span><i class="dot"></i>Đến hạn khoản cố định</span><span><i class="dot ev"></i>Có sự kiện</span></div>`;
+  }
+
+  /* ---------- Tiền & nợ ---------- */
+  function renderMoney() {
+    const w = data.money, owe = data.debts.reduce((a, d) => a + d.left, 0), m = data.months[month];
+    const top = Math.max(...data.months.map((x) => Math.max(x.debtPlan, x.debt || 0)), 1);
+    const free = data.months.find((x) => x.debtPlan <= 0);
+    const cell = (v) => (v == null ? '<span class="soft">chưa có</span>' : num(v));
+    $('v-tien').innerHTML = `
+    <div class="band hero"><div class="split">
+      <div><p class="lead" style="margin-top:0">Còn phải trả các khoản nợ</p><p class="big" style="font-size:clamp(38px,6.4vw,80px)">${num(owe)}<small>đ</small></p>
+        <p>${free ? `Theo kịch bản "${esc(data.scenario.name)}", hết nợ vào ${esc(free.name)}.` : 'Kế hoạch hiện tại chưa trả hết nợ trong 2027.'}</p></div>
+      <div><ul class="list">
+        <li><span>Tiền trong ví chi tiêu</span><span>${vnd(w.wallet)}</span></li>
+        <li><span>Thu nhập còn nhận tháng này</span><span>+${vnd(w.incomeLeft)}</span></li>
+        <li><span>Khoản cố định còn phải trả</span><span>−${vnd(w.fixedLeft)}</span></li>
+        <li><span>Sinh hoạt và sự kiện còn lại</span><span>−${vnd(w.livingLeft + w.eventLeft)}</span></li>
+        <li><b>${w.spare < 0 ? 'Cuối tháng sẽ thiếu' : 'Có thể chuyển sang BIDV'}</b><b class="${w.spare < 0 ? 'red' : ''}">${vnd(Math.abs(w.spare))}</b></li></ul></div>
+    </div></div>
+    <div class="band"><div class="split">
+      <div><h2>Tài khoản</h2><ul class="list">${data.accounts.map((a, i) => {
+        const gap = a.actual == null ? null : a.actual - a.balance;
+        return `<li><span>${esc(a.name)}<small class="${gap ? 'red' : ''}">${gap == null ? 'Chưa đối chiếu' : gap ? `Thực tế lệch ${gap > 0 ? '+' : ''}${vnd(gap)}` : 'Khớp thực tế'}</small></span><span>${vnd(a.balance)}<small><button class="quiet" data-balance="${i}" style="padding-right:0">Nhập số thực</button></small></span></li>`;
+      }).join('')}</ul></div>
+      <div><h2>Từng khoản nợ</h2>${data.debts.map((d) => `<div class="debt"><div class="row"><b>${esc(d.name)}</b><b>${vnd(d.left)}</b></div>
+        <div class="bar"><i style="width:${d.total ? Math.min(100, d.paid / d.total * 100) : 0}%"></i></div>
+        <div class="row soft"><span>${esc(d.status)}</span>${d.left > 0 ? `<span>${vnd(d.monthly)}/tháng, ngày ${d.day}</span>` : ''}</div></div>`).join('')}</div>
+    </div></div>
+    <div class="band hero"><h2>Nợ còn lại theo kế hoạch</h2><div class="split">
+      <div class="months">${data.months.map((x, i) => `<button data-pick="${i}" aria-pressed="${i === month}" aria-label="${esc(x.name)}: ${vnd(x.debtPlan)}"><i style="height:${x.debtPlan / top * 84}%"></i><span>${esc(x.name.replace(/\/.*/, ''))}</span></button>`).join('')}</div>
+      <table><thead><tr><th>${esc(m.name)}</th><th>Kế hoạch</th><th>Thực tế</th></tr></thead><tbody>
+        ${[['Thu nhập', m.incomePlan, m.income], ['Sinh hoạt', m.livingPlan, m.living], ['Sự kiện', m.eventPlan, m.event], ['Tích lũy BIDV', m.savedPlan, m.saved], ['Nợ còn lại', m.debtPlan, m.debt]].map((r) => `<tr><th>${r[0]}</th><td>${num(r[1])}</td><td>${cell(r[2])}</td></tr>`).join('')}</tbody></table>
+    </div></div>`;
+  }
+
+  function editBalance(i) {
+    const a = data.accounts[i];
+    dialog(`<h2>${esc(a.name)}</h2><p>Theo sổ: <b>${vnd(a.balance)}</b>. Mở app ngân hàng hoặc đếm tiền rồi nhập số thực tế, phần lệch là khoản chưa ghi.</p>
+      <label for="bal">Số dư thực tế</label><input id="bal" class="amount" autocomplete="off" inputmode="text" value="${a.actual == null ? '' : num(a.actual)}"><p class="hint">Để trống để bỏ đối chiếu.</p>`, 'Lưu', async () => {
+      const t = $('bal').value.trim(), v = t ? parseMoney(t) : '';
+      if (Number.isNaN(v)) throw new Error('Số tiền chưa đúng.');
+      await write({ action: 'balance', account: a.name, value: v }, `Đã lưu số dư ${a.name}`);
+    });
+  }
+
+  /* ---------- Sự kiện ---------- */
+  function renderEvents() {
+    $('v-su-kien').innerHTML = `<div class="head" style="margin-bottom:22px"><h1>Sự kiện &amp; chuyến đi</h1><button data-ev="-1">Thêm sự kiện</button></div>
+      ${data.events.length ? `<div class="evs">${data.events.map((e, i) => `<article class="paper"><div class="head" style="margin:0"><h3>${esc(e.name)}</h3><button data-ev="${i}">Sửa</button></div>
+        <p>${e.from ? `${dayName(e.from)} đến ${dayName(e.to)}` : ''}</p>
+        <div class="bar"><i class="${e.spent > e.plan ? 'over' : ''}" style="width:${e.plan ? Math.min(100, e.spent / e.plan * 100) : e.spent ? 100 : 0}%"></i></div>
+        <div class="row"><span>Đã chi ${vnd(e.spent)}</span><span>Dự tính ${vnd(e.plan)}</span></div>
+        <p class="${e.spent > e.plan ? 'red' : ''}"><b>${e.spent > e.plan ? `Vượt ${vnd(e.spent - e.plan)}` : `Còn ${vnd(e.plan - e.spent)}`}</b></p>
+        ${e.verdict ? `<p class="soft">${esc(e.verdict)}</p>` : ''}${e.note ? `<p>${esc(e.note)}</p>` : ''}</article>`).join('')}</div>` : '<p class="soft">Chưa có sự kiện nào.</p>'}`;
+  }
+
+  function editEvent(i) {
+    const e = data.events[i] || { name: '', from: date, to: date, costs: [], note: '' };
+    const [lo, hi] = [data.days[0].date, data.days[data.days.length - 1].date];
+    dialog(`<h2>${data.events[i] ? 'Sửa sự kiện' : 'Thêm sự kiện'}</h2>
+      <label for="e-name">Tên</label><input id="e-name" maxlength="80" autocomplete="off" value="${esc(e.name)}">
+      <div class="two"><div><label for="e-from">Từ ngày</label><input id="e-from" type="date" min="${lo}" max="${hi}" value="${e.from}"></div><div><label for="e-to">Đến ngày</label><input id="e-to" type="date" min="${lo}" max="${hi}" value="${e.to}"></div></div>
+      <h3>Dự tính</h3><div class="two">${data.costNames.map((n, k) => `<div><label for="e-c${k}">${esc(n)}</label><input id="e-c${k}" class="money" inputmode="text" autocomplete="off" value="${e.costs[k] ? num(e.costs[k]) : ''}"></div>`).join('')}</div>
+      <label for="e-note">Ghi chú</label><input id="e-note" maxlength="300" autocomplete="off" value="${esc(e.note)}">`, 'Lưu sự kiện', async () => {
+      const name = $('e-name').value.trim(), from = $('e-from').value, to = $('e-to').value;
+      if (!name) throw new Error('Nhập tên sự kiện.');
+      if (!from || !to || from > to) throw new Error('"Đến ngày" phải từ "Từ ngày" trở đi.');
+      const costs = data.costNames.map((n, k) => { const t = $('e-c' + k).value.trim(), v = t ? parseMoney(t) : 0; if (!(v >= 0)) throw new Error(`Số tiền "${n}" chưa đúng.`); return v; });
+      await write({ action: 'event', row: e.row, baseName: e.row ? e.name : undefined, name, from, to, costs, note: $('e-note').value }, `Đã lưu "${name}"`);
+    });
+  }
+
+  /* ---------- Cài đặt ---------- */
+  function settings() {
+    dialog(`<h2>Cài đặt</h2>
+      <label for="s-sc">Kịch bản áp dụng</label><select id="s-sc">${data.scenarios.map((n, i) => `<option value="${i + 1}" ${i + 1 === data.scenario.value ? 'selected' : ''}>${i + 1}. ${esc(n)}</option>`).join('')}</select>
+      <p class="hint" style="margin-top:6px">Đổi kịch bản sẽ tính lại ngân sách, nợ và tích lũy trong cả sheet.</p>
+      <h3>Dùng trên điện thoại</h3><p style="margin:8px 0">Sao chép liên kết dưới đây rồi mở trên máy kia. Liên kết có chứa khóa, chỉ gửi cho chính bạn.</p>
+      <button type="button" id="s-copy">Sao chép liên kết kết nối</button>
+      <h3>Máy này</h3><p style="margin:8px 0">Ngắt kết nối sẽ xóa khóa và số liệu đã lưu tạm trên máy này. Google Sheet không bị ảnh hưởng.</p>
+      <button type="button" id="s-off">Ngắt kết nối</button>`, 'Lưu kịch bản', async () => {
+      const v = Number($('s-sc').value);
+      if (v !== data.scenario.value) await write({ action: 'scenario', value: v }, `Đã đổi sang kịch bản "${data.scenarios[v - 1]}"`);
+    });
+    $('s-copy').onclick = async () => {
+      const link = location.origin + location.pathname + '#ket-noi=' + encodeURIComponent(JSON.stringify(cfg));
+      try { await navigator.clipboard.writeText(link); $('s-copy').textContent = 'Đã sao chép'; } catch { $('s-copy').textContent = 'Trình duyệt không cho sao chép'; }
+    };
+    $('s-off').onclick = () => { ++seq; store.clear(); cfg = null; data = null; $('dlg').close(); $('su-url').value = $('su-key').value = ''; showSetup('Đã ngắt kết nối.'); };
+  }
+
+  $('setup').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const c = { url: $('su-url').value.trim(), key: $('su-key').value.trim() }, b = $('setup').querySelector('button'), err = $('su-err');
+    err.textContent = '';
+    if (!okUrl(c.url)) { err.textContent = 'Địa chỉ phải có dạng https://script.google.com/macros/s/…/exec'; return; }
+    if (!c.key) { err.textContent = 'Nhập khóa.'; return; }
+    b.disabled = true; b.textContent = 'Đang kết nối…';
+    try {
+      const o = await call({ action: 'load' }, c);
+      cfg = c; store.set('cfg', c); ++seq;
+      accept(o.data);
+    } catch (x) { err.textContent = x.message; } finally { b.disabled = false; b.textContent = 'Kết nối'; }
+  });
+
+  /* ---------- Sự kiện chung ---------- */
+  document.addEventListener('click', (e) => {
+    const b = e.target.closest('button');
+    if (!b || !data) return;
+    const s = b.dataset;
+    if (s.day) goDay(data.days[+s.day].date, data.days[+s.day].date > date ? 1 : -1);
+    else if ('today' in s) goDay(data.today, data.today > date ? 1 : -1);
+    else if ('edit' in s) editDay();
+    else if (s.open) { date = s.open; location.hash = 'ngay'; window.scrollTo(0, 0); }
+    else if (s.month) { month = +s.month; render(); }
+    else if (s.pick) { month = +s.pick; render(); document.querySelector(`[data-pick="${month}"]`).focus({ preventScroll: true }); }
+    else if (s.balance) editBalance(+s.balance);
+    else if (s.ev) editEvent(+s.ev);
+    else if (b.id === 'sync' && !busy) refresh(true);
+    else if (b.id === 'open-settings') settings();
+  });
+
+  window.addEventListener('hashchange', () => { if (readLink()) return; if (data) { month = dayOf(date) ? dayOf(date).month : month; render(); window.scrollTo(0, 0); } });
+
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden || !cfg || !data || busy) return;
+    const now = isoToday();
+    if (now !== seenDay) { if (date === seenDay) { date = now; month = null; } seenDay = now; }
+    refresh();
+  });
+
+  /** Liên kết từ máy khác chỉ điền sẵn vào ô, người dùng tự bấm Kết nối */
+  function readLink() {
+    if (!location.hash.startsWith('#ket-noi=')) return false;
+    let c = null;
+    try { c = JSON.parse(decodeURIComponent(location.hash.slice(9))); } catch { /* liên kết hỏng */ }
+    history.replaceState(null, '', location.pathname);
+    showSetup(c ? '' : 'Liên kết kết nối bị hỏng. Hãy sao chép lại.');
+    if (c) { $('su-url').value = String(c.url || ''); $('su-key').value = String(c.key || ''); }
+    return true;
+  }
+
+  if (!readLink()) {
+    if (!cfg) showSetup();
+    else {
+      data = store.get('data');
+      if (data) render();
+      const p = store.get('pending');
+      refresh().then(() => {
+        if (!p || !data) return;
+        if (Date.now() - p.at < 5 * 36e5) toast('Lần trước có một thao tác chưa rõ đã ghi được chưa.', 'Gửi lại', () => write(null, 'Đã ghi xong', p.req).catch((e) => toast(e.message)));
+        else { store.set('pending', null); toast('Lần trước có một thao tác chưa rõ đã ghi chưa. Hãy kiểm tra lại ngày đó.'); }
+      });
+    }
+  }
+}
