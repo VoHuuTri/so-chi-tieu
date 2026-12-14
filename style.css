@@ -68,6 +68,19 @@ form .main{margin-top:18px}
 .key{display:flex;gap:4px 18px;flex-wrap:wrap;margin-top:12px;font-size:14px;color:var(--mute)}.key span{display:flex;gap:7px;align-items:center}.key .red{color:var(--red)}
 .key i{width:14px;height:14px;border-radius:5px;flex:none;background:var(--k)}
 
+/* Chỉ số */
+.st{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:20px clamp(20px,4vw,52px);margin-top:10px}
+.stats{margin:0;display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:0 24px;align-content:start}.cd>.stats{margin-top:12px}
+.st .stats{grid-template-columns:repeat(2,minmax(0,1fr))}
+.stats>div{padding:13px 0;border-top:1px solid var(--line)}
+.stats dt{color:var(--mute);font-size:15px}.stats dd{margin:0;font-size:21px;font-weight:600;line-height:1.35}.stats .hint{font-size:14px;font-weight:400}
+.run{margin:16px 0 0}.plot{position:relative;height:170px}.plot svg{position:absolute;inset:0;width:100%;height:100%}
+.plot button{position:absolute;top:0;height:100%;min-height:0;padding:0;border:0;border-radius:6px;background:none}
+.plot button:hover{background:rgb(61 117 109/.08)}
+.plot i{position:absolute;left:50%;width:8px;height:8px;margin:-4px;border-radius:50%;background:var(--acc);box-shadow:0 0 0 2px var(--card)}.plot i.bad{background:var(--red)}
+.plot .on i{width:12px;height:12px;margin:-6px}
+.ax{position:relative;height:22px;font-size:13px;color:var(--mute)}.ax span{position:absolute;transform:translateX(-50%)}
+
 .due{margin-top:14px;background:var(--sand);border-radius:14px;padding:12px 14px;display:grid;gap:6px}
 .part{margin-top:18px;padding-top:16px;border-top:1px solid var(--line)}
 .slide-1{animation:r .22s ease-out}.slide--1{animation:l .22s ease-out}
@@ -134,7 +147,8 @@ dialog h2{font-size:22px;margin-bottom:6px}dialog h3{margin:22px 0 0}dialog .act
 @media(min-width:1180px){.tl button{flex-basis:30px}}
 @media(max-width:1060px){.g3{grid-template-columns:minmax(0,1fr) minmax(0,350px);grid-template-rows:auto 1fr}#entry{grid-area:1/2/3/3}}
 @media(max-width:760px){
-  .g3,.g2{grid-template-columns:minmax(0,1fr);grid-template-rows:none}
+  .stats{grid-template-columns:repeat(2,minmax(0,1fr));column-gap:16px}.stats dd{font-size:18px}
+  .g3,.g2,.st{grid-template-columns:minmax(0,1fr);grid-template-rows:none}
   .tl span{height:60px}.tl button{flex-basis:42px}
   nav{position:fixed;z-index:4;inset:auto 0 0;background:var(--card);border-top:1px solid var(--line);padding:6px 8px calc(6px + env(safe-area-inset-bottom));justify-content:space-around}
   nav a{padding:10px 12px}nav a[aria-current]{color:var(--acc)}
