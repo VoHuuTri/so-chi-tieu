@@ -540,20 +540,80 @@
   }
 
   /* ---------- Lịch ---------- */
+  const billOf = (d) => d.alloc[1] + d.alloc[2] + d.alloc[6]; // tiền trọ, nợ đến hạn, tất toán
+  const potOf = (d) => Math.max(0, d.due - billOf(d)); // nạp ví tháng
+  const paidOf = (d) => total(d.raw.pay1) + total(d.raw.pay2);
+
+  /** Dòng nhỏ trong ô ngày. Chữ trong <em> được ẩn trên điện thoại */
+  function cellNotes(d) {
+    const tiny = (n) => (n < 1e7 ? short(n) : `<em>${short(n)}</em><i>${Math.round(n / 1e6)}tr</i>`);
+    const out = [], put = (word, n, cls) => out.push(`<small class="${cls || ''}"><em>${word} </em>${n}</small>`);
+    if (d.spent != null) put(d.diff < 0 ? 'vượt' : 'dư', (d.diff < 0 ? '−' : '+') + short(Math.abs(d.diff)), d.diff < 0 ? 'red' : 'ok');
+    const paid = paidOf(d), got = total(d.raw.income);
+    if (paid) put('trả', '−' + tiny(paid)); else if (billOf(d) && d.date >= data.today) put('trả', '−' + tiny(billOf(d)));
+    if (got) put('thu', '+' + tiny(got)); else if (d.incomePlan && d.date >= data.today) put('thu', '+' + tiny(d.incomePlan));
+    return out.join('');
+  }
+
+  /** Chia ngày trong tháng thành tuần, bắt đầu từ thứ hai */
+  function weeksOf(days) {
+    const out = [];
+    for (const d of days) { if (!out.length || dow(d.date) === 1) out.push([]); out[out.length - 1].push(d); }
+    return out;
+  }
+
+  function monthPlan(days) {
+    const rows = [], put = (d, k, name, sub, value) => rows.push({ date: d.date, k, name, sub, value });
+    for (const d of days) {
+      const list = dues(d), fund = d.alloc[3] + d.alloc[4];
+      if (d.due) put(d, 'sand', list.length > 1 ? `Trả ${list.length} khoản` : list[0] || 'Khoản cố định', list.length > 1 ? list.join(', ') : '', vnd(d.due));
+      if (d.incomePlan) put(d, 'main', 'Thu nhập dự kiến', '', '+' + vnd(d.incomePlan));
+      if (Math.round(fund)) put(d, 'soft', fund > 0 ? `Để dành vào ${data.accounts[1].name}` : `Rút ${data.accounts[1].name} để bù thiếu`, '', vnd(Math.abs(fund)));
+    }
+    const from = days[0].date, to = days[days.length - 1].date;
+    for (const e of data.events) if (e.from && e.to >= from && e.from <= to) rows.push({ date: e.from < from ? from : e.from, k: 'leaf', name: e.name, sub: `${dm(e.from)} đến ${dm(e.to)}, đã chi ${vnd(e.spent)}`, value: vnd(e.plan) });
+    return rows.sort((x, y) => (x.date < y.date ? -1 : x.date > y.date ? 1 : 0));
+  }
+
   function renderCal() {
-    const days = data.days.filter((d) => d.month === month), m = data.months[month];
-    const lead = (dow(days[0].date) + 6) % 7;
-    $('v-lich').innerHTML = `<div class="cd"><div class="pager" style="max-width:420px;margin:auto">
+    const days = data.days.filter((d) => d.month === month), m = data.months[month], fund = data.accounts[1].name;
+    const lead = (dow(days[0].date) + 6) % 7, logged = days.filter((d) => d.spent != null), last = logged[logged.length - 1];
+    const budget = add(days, (d) => d.budget), pot = add(days, potOf), kept = add(days, (d) => (d.raw.moveTo === fund ? total(d.raw.move) : 0) - (d.raw.moveFrom === fund ? total(d.raw.move) : 0) + (d.raw.incomeTo === fund ? total(d.raw.income) : 0));
+    const spent = add(logged, (d) => d.spent);
+    const rows = [
+      ['Sinh hoạt hằng ngày', add(days, livingOf), budget, 1],
+      ['Ví tháng', add(days, (d) => total(d.raw.monthly)), pot, 1],
+      ['Sự kiện', add(days, (d) => total(d.raw.eventAmt)), m.eventPlan, 1],
+      ['Tiền trọ và trả nợ', add(days, paidOf), add(days, billOf)],
+      ['Thu nhập', add(days, (d) => total(d.raw.income)), m.incomePlan],
+      [`Để dành vào ${fund}`, kept, add(days, (d) => d.alloc[3] + d.alloc[4])],
+    ];
+    const weeks = weeksOf(days).map((w) => {
+      const done = w.filter((d) => d.spent != null), used = add(w, livingOf), plan = add(w, (d) => d.budget), diff = add(done, (d) => d.diff), here = w.some((d) => d.date === data.today);
+      return `<div class="debt"><div class="row"><b>${w.length > 1 ? +w[0].date.slice(8) : dm(w[0].date)}${w.length > 1 ? ` đến ${dm(w[w.length - 1].date)}` : ''}</b><span>${done.length ? `${num(used)} / ` : ''}${vnd(plan)}</span></div>
+        <div class="bar"><i class="${used > plan ? 'over' : ''}" style="width:${plan > 0 ? Math.min(100, used / plan * 100) : 0}%"></i></div>
+        <p class="hint">${here ? '<b>Tuần này.</b> ' : ''}${done.length ? `${diff < 0 ? `<span class="red">Vượt ${vnd(-diff)}</span>` : `Dư ${vnd(diff)}`} sau ${done.length} ngày đã ghi` : 'Chưa ghi ngày nào'}</p></div>`;
+    }).join('');
+    const plan = monthPlan(days), by = Object.keys(SPEND).map((k) => [SPEND[k], add(days, (d) => total(d.raw[k]))]);
+    $('v-lich').innerHTML = `<div class="lc"><div class="col"><div class="cd"><div class="pager" style="max-width:420px;margin:auto">
         <button class="arrow" data-month="${month - 1}" aria-label="Tháng trước" ${month ? '' : 'disabled'}>←</button>
         <h1 style="flex:1;text-align:center">${esc(m.name)}</h1>
         <button class="arrow" data-month="${month + 1}" aria-label="Tháng sau" ${month < data.months.length - 1 ? '' : 'disabled'}>→</button></div>
       <div class="cal">${['T2', 'T3', 'T4', 'T5', 'T6', 'T7', 'CN'].map((x) => `<b>${x}</b>`).join('')}${'<span></span>'.repeat(lead)}
       ${days.map((d) => {
-        const has = d.spent != null, bad = has && d.diff < 0;
-        const label = `${dayName(d.date)}: ${has ? 'đã chi ' + vnd(d.spent) : 'ngân sách ' + vnd(d.budget)}${bad ? ', vượt ngân sách' : ''}${d.due ? ', có khoản cố định ' + vnd(d.due) : ''}${d.eventPlan ? ', có sự kiện' : ''}`;
-        return `<button data-open="${d.date}" aria-label="${esc(label)}" class="${has ? 'done' : d.due ? 'duo' : ''} ${bad ? 'bad' : ''} ${d.date === data.today ? 'now' : ''}"><span>${+d.date.slice(8)}${d.eventPlan ? '<i class="dot"></i>' : ''}</span><span>${short(has ? d.spent : d.budget)}</span></button>`;
+        const has = d.spent != null, bad = has && d.diff < 0, bill = billOf(d), paid = paidOf(d), got = total(d.raw.income);
+        const label = `${dayName(d.date)}: ${has ? `đã chi ${vnd(d.spent)}, ${bad ? 'vượt' : 'dư'} ${vnd(Math.abs(d.diff))}` : 'ngân sách ' + vnd(d.budget)}${paid ? ', đã trả ' + vnd(paid) : bill ? ', phải trả ' + vnd(bill) : ''}${got ? ', đã thu ' + vnd(got) : d.incomePlan ? ', dự kiến thu ' + vnd(d.incomePlan) : ''}${d.eventPlan ? ', có sự kiện' : ''}`;
+        return `<button data-open="${d.date}" aria-label="${esc(label)}" title="${esc(label)}" class="${has ? 'done' : bill ? 'duo' : ''} ${bad ? 'bad' : ''} ${d.date === data.today ? 'now' : ''}"><span>${+d.date.slice(8)}${d.eventPlan ? '<i class="dot"></i>' : ''}</span><span class="v">${short(has ? d.spent : d.budget)}${cellNotes(d)}</span></button>`;
       }).join('')}</div>
-      <div class="key"><span><i style="--k:var(--soft)"></i>Số đã chi</span><span><i style="--k:var(--sand)"></i>Ngày phải trả tiền</span><span><i class="dot"></i>Có sự kiện</span><span>Ô trống: ngân sách ngày</span><span class="red">Chữ đỏ: vượt ngân sách</span></div></div>`;
+      <div class="key"><span><i style="--k:var(--soft)"></i>Số đã chi</span><span><i style="--k:var(--sand)"></i>Ngày phải trả tiền</span><span><i class="dot"></i>Có sự kiện</span><span>Ô trắng: ngân sách ngày</span></div>
+      <p class="hint" style="margin-top:8px">Dòng nhỏ trong ô: dư hoặc vượt so với ngân sách ngày, rồi tiền phải trả (−) và tiền thu (+).</p></div>
+      <div class="cd"><h2>Lịch tiền trong tháng</h2>${plan.map((x) => `<button class="nx" data-open="${x.date}"><em style="--k:var(--${x.k})">${dm(x.date)}<small>${DOW[dow(x.date)]}</small></em><span><strong>${esc(x.name)}</strong>${x.sub ? `<small>${esc(x.sub)}</small>` : ''}</span><b>${x.value}</b></button>`).join('') || '<p class="mute" style="margin-top:8px">Tháng này không có khoản nào theo kế hoạch.</p>'}</div></div>
+      <div class="col"><div class="cd"><h2>Tổng kết ${esc(m.name)}</h2>
+        <table class="sum"><thead><tr><th></th><th>Thực tế</th><th>Kế hoạch</th></tr></thead><tbody>${rows.map(([n, v, p, cap]) => `<tr><th>${esc(n)}</th><td class="${cap && v > p ? 'red' : ''}">${num(v)}</td><td>${num(p)}</td></tr>`).join('')}</tbody></table>
+        ${last ? `<div class="part row" style="margin-top:0"><span>Lũy kế chênh lệch</span><b class="${last.run < 0 ? 'red' : ''}">${signed(last.run)}</b></div>` : ''}</div>
+      <div class="cd"><h2>Sinh hoạt theo tuần</h2>${weeks}</div>
+      <div class="cd"><div class="row"><h2>Đã chi từ đâu</h2>${spent ? `<b>${vnd(spent)}</b>` : ''}</div>${spent ? `<p class="hint">Mọi khoản chi trong tháng, chưa gồm tiền trọ và trả nợ.</p>
+        ${by.map(([n, v]) => `<div class="debt"><div class="row"><span>${esc(n)}</span><span><b>${vnd(v)}</b> (${Math.round(v / spent * 100)}%)</span></div><div class="bar"><i style="width:${v / spent * 100}%"></i></div></div>`).join('')}` : '<p class="mute" style="margin-top:8px">Tháng này chưa ghi khoản chi nào.</p>'}</div></div></div>`;
   }
 
   /* ---------- Tiền & nợ ---------- */

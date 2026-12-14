@@ -122,6 +122,10 @@ fieldset{border:0;margin:14px 0 0;padding:0}legend{font-size:15px;color:var(--mu
 .cal .done{background:var(--soft)}.cal .done>span:last-child{color:var(--ink);font-weight:600}
 .cal .duo{background:var(--sand);border-color:var(--sand)}.cal .duo>span:last-child{color:#5f5a50}
 .cal .bad>span:last-child{color:var(--red)!important}
+.cal small{display:block;font-size:13px;font-weight:400;color:var(--mute)}.cal small em,.cal small i{font-style:normal}.cal small i{display:none}.cal small.red{color:var(--red)}.cal small.ok{color:var(--acc)}
+.lc{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,390px);gap:var(--gap)}
+.sum th,.sum td{padding-block:9px}.sum td:last-child{font-weight:400;color:var(--mute)}.sum td{font-weight:600}
+@media(min-width:1061px){.cal button{min-height:108px}}
 .cal .now{outline:2.5px solid var(--acc);outline-offset:-1px}
 .dot{flex:none;width:9px;height:9px;border-radius:50%;border:2px solid var(--acc)}
 .key .dot{width:10px;height:10px;border-radius:50%;background:none}
@@ -146,7 +150,9 @@ dialog h2{font-size:22px;margin-bottom:6px}dialog h3{margin:22px 0 0}dialog .act
 
 @media(min-width:1180px){.tl button{flex-basis:30px}}
 @media(max-width:1060px){.g3{grid-template-columns:minmax(0,1fr) minmax(0,350px);grid-template-rows:auto 1fr}#entry{grid-area:1/2/3/3}}
+@media(max-width:1060px){.lc{grid-template-columns:minmax(0,1fr)}}
 @media(max-width:760px){
+  .cal small{font-size:12px;letter-spacing:-.02em}.cal small em{display:none}.cal small i{display:inline}.cal button{padding:6px 4px;min-height:74px}
   .stats{grid-template-columns:repeat(2,minmax(0,1fr));column-gap:16px}.stats dd{font-size:18px}
   .g3,.g2,.st{grid-template-columns:minmax(0,1fr);grid-template-rows:none}
   .tl span{height:60px}.tl button{flex-basis:42px}
