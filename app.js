@@ -45,15 +45,19 @@
   /* ---------- Nói chuyện với Apps Script ---------- */
   const okUrl = (u) => /^https:\/\/script\.google\.com\/(a\/macros\/[\w.-]+|macros)\/s\/[\w-]+\/exec$/.test(u) || (LOCAL && u === location.origin + '/exec');
 
+  let waiting = 0;
+  const loading = (n) => { waiting += n; document.body.classList.toggle('loading', waiting > 0); };
+
   async function call(body, c = cfg) {
     let text;
+    loading(1);
     try {
       // Thân là chuỗi thường nên trình duyệt không gửi yêu cầu dò trước (Apps Script không trả lời được)
       const r = await fetch(c.url, { method: 'POST', body: JSON.stringify({ ...body, key: c.key }), signal: AbortSignal.timeout(60000) });
       text = await r.text();
     } catch {
       throw Object.assign(new Error('Không kết nối được. Kiểm tra mạng, hoặc quyền truy cập của bản triển khai phải là "Bất kỳ ai".'), { code: 'net' });
-    }
+    } finally { loading(-1); }
     let o;
     try { o = JSON.parse(text); } catch {
       throw Object.assign(new Error('Google trả về trang lỗi thay vì dữ liệu. Kiểm tra lại bản triển khai Apps Script.'), { code: 'net' });
@@ -62,7 +66,12 @@
     return o;
   }
 
-  function accept(d) { data = d; store.set('data', d); render(); }
+  /** Tải lại mà không có gì đổi thì giữ nguyên màn hình */
+  function accept(d) {
+    const same = data && drawn === place() && JSON.stringify({ ...d, readAt: 0 }) === JSON.stringify({ ...data, readAt: 0 });
+    data = d; store.set('data', d);
+    if (!same) render();
+  }
 
   async function refresh(loud) {
     const mine = ++seq;
@@ -90,7 +99,7 @@
       store.set('pending', null);
       ++seq;
       accept(o.data);
-      toast(done, o.undo && 'Hoàn tác', o.undo && (() => write({ action: 'undo', target: o.undo }, 'Đã hoàn tác').catch((e) => toast(e.message))));
+      toast(done, o.undo && 'Hoàn tác', o.undo && (() => write({ action: 'undo', target: o.undo }, 'Đã hoàn tác').catch((e) => toast(e.message))), true);
     } catch (e) {
       if (e.code === 'net') {
         toast('Mất kết nối, chưa rõ đã ghi được chưa.', 'Gửi lại', () => write(null, done, req).then(resetEntry, () => {}));
@@ -101,13 +110,109 @@
   }
 
   let toastTimer;
-  function toast(text, label, act) {
-    const t = $('toast');
-    t.innerHTML = `<span>${esc(text)}</span>` + (label ? `<button>${esc(label)}</button>` : '<button aria-label="Đóng">Đóng</button>');
+  function toast(text, label, act, good) {
+    const t = $('toast'), ms = label === 'Gửi lại' ? 0 : label ? 12000 : 5000;
+    const hide = () => { clearTimeout(toastTimer); leave(t, { opacity: [1, 0], translate: ['0 0', '0 16px'] }, 180, () => { t.hidden = true; }); };
+    still(t);
+    t.innerHTML = `${good ? '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="M7.5 12.5l3 3 6-6.5"/></svg>' : ''}<span>${esc(text)}</span>` + (label ? `<button>${esc(label)}</button>` : '<button aria-label="Đóng">Đóng</button>') + (label && ms ? `<i style="animation-duration:${ms}ms"></i>` : '');
     t.hidden = false;
-    t.querySelector('button').onclick = () => { t.hidden = true; if (act) act(); };
+    move(t, { opacity: [0, 1], translate: ['0 28px', '0 0'], scale: [.95, 1] }, 320);
+    t.querySelector('button').onclick = () => { hide(); if (act) act(); };
     clearTimeout(toastTimer);
-    if (label !== 'Gửi lại') toastTimer = setTimeout(() => { t.hidden = true; }, label ? 12000 : 5000);
+    if (ms) toastTimer = setTimeout(hide, ms);
+  }
+
+  /* ---------- Chuyển động ----------
+   * Mỗi lần vẽ lại là thay HTML mới, nên chuyển động chạy bằng Web Animations và đi từ giá trị cũ sang giá trị mới.
+   * Chỉ phần vừa đổi mới động. Máy bật "giảm chuyển động" thì mọi thứ hiện ngay. */
+  const calm = matchMedia('(prefers-reduced-motion: reduce)');
+  const move = (el, frames, duration, o) => (!el || calm.matches || document.hidden ? null : el.animate(frames, { duration, easing: 'cubic-bezier(.22,.8,.3,1)', fill: 'backwards', ...o }));
+  const still = (...els) => els.forEach((el) => el.getAnimations().forEach((a) => a.cancel()));
+  /** Chạy xong mới làm `done` (ẩn, đóng). Bị `still` chen ngang thì `done` không chạy. */
+  function leave(el, frames, ms, done) {
+    const a = move(el, frames, ms, { fill: 'both', easing: 'cubic-bezier(.4,0,1,1)' });
+    if (!a) return done();
+    a.onfinish = () => { done(); a.cancel(); };
+  }
+  /** Nền của mục đang chọn trượt từ mục cũ sang mục mới */
+  const glide = (from, to) => { if (from && to && from !== to) move(to, { left: [from.offsetLeft - to.offsetLeft + 'px', '0px'], width: [from.offsetWidth + 'px', to.offsetWidth + 'px'] }, 300, { pseudoElement: '::before' }); };
+  const ready = (on, b, text) => { b.disabled = !on; b.textContent = text; on ? b.removeAttribute('aria-busy') : b.setAttribute('aria-busy', 'true'); };
+
+  const BARS = '.bar i,.tl i,.months i,.pc s[class]', ROWS = '#day .it button';
+  const rowKey = (b) => b.dataset.item || b.dataset.split || b.textContent;
+
+  /** Ghi lại độ dài thanh, số lớn và các dòng trước khi vẽ lại */
+  function snap(view) {
+    const bars = new Map(), seen = {};
+    for (const el of view.querySelectorAll(BARS)) {
+      const b = el.closest('button'), card = el.closest('.cd'), head = card.id || card.querySelector('h1,h2')?.textContent || '';
+      let key = b && (b.dataset.go || b.dataset.pick) || head + '|' + (b ? '' : el.closest('.debt')?.querySelector('.row>*')?.textContent || '');
+      if (!(b && (b.dataset.go || b.dataset.pick))) { seen[key] = (seen[key] || 0) + 1; key += '|' + seen[key]; }
+      bars.set(key, el);
+    }
+    const size = new Map([...bars].map(([k, el]) => [k, el.style.width || el.style.height]));
+    return { bars, size, big: [...view.querySelectorAll('.big')].map((x) => x.textContent), rows: new Map([...view.querySelectorAll(ROWS)].map((b) => [rowKey(b), b.textContent])), date };
+  }
+
+  /** Số chạy từ giá trị cũ sang giá trị mới */
+  function roll(el, old) {
+    const end = el.textContent, read = (t) => (/^[+−]?[\d.]+đ$/.test(t) ? Number(t.replace(/[+.đ]/g, '').replace('−', '-')) : NaN), a = read(old), b = read(end);
+    if (a === b || Number.isNaN(a + b) || calm.matches || document.hidden) return;
+    const t0 = performance.now(), plus = (old + end).includes('+');
+    const step = (t) => {
+      const k = Math.min(1, Math.max(0, (t - t0) / 480)), n = Math.round(a + (b - a) * (1 - (1 - k) ** 3));
+      el.textContent = k < 1 ? (plus && n > 0 ? '+' : '') + vnd(n) : end;
+      if (k < 1) requestAnimationFrame(step);
+    };
+    requestAnimationFrame(step);
+  }
+
+  const PARTS = {
+    day: '#day h1,#day .head+div',
+    month: '#strip h2,#strip .tl,#stats>*,#v-lich .pager h1,.cal,.lc .sum,.lc .debt,.lc .nx,.pg b,.by-month>*,#v-tien td',
+  };
+  let watcher = null;
+
+  /** how: {enter, dir} khi mở trang, {part, dir} khi đổi ngày hoặc tháng, trống khi chỉ có số liệu mới */
+  function animate(view, how, was) {
+    watcher?.disconnect();
+    if (calm.matches || document.hidden) return;
+    const now = snap(view), wait = new Map(), fresh = how?.enter || how?.part === 'month';
+    const queue = (el, a) => { const c = el.closest('.cd'); if (a) { a.pause(); wait.set(c, [...(wait.get(c) || []), a]); } };
+    const nth = new Map();
+    for (const [key, el] of now.bars) {
+      const to = now.size.get(key), from = how?.enter ? '0%' : was.size.get(key) ?? (fresh ? '0%' : to);
+      if (from === to) continue;
+      const c = el.closest('.cd'), i = nth.get(c) || 0; nth.set(c, i + 1);
+      queue(el, move(el, { [el.style.width ? 'width' : 'height']: [from, to] }, 520, { delay: from === '0%' ? Math.min(i * 14, 320) : 0 }));
+    }
+    if (how?.enter || how?.part === 'month') {
+      const charts = how.enter ? '.run' : '#stats .run,.by-month .run';
+      view.querySelectorAll(charts).forEach((f) => {
+        const s = f.querySelector('svg');
+        if (s) queue(s, move(s, { clipPath: ['inset(0 100% 0 0)', 'inset(0 0 0 0)'] }, 700, { delay: 120 }));
+        f.querySelectorAll('.plot i').forEach((d, i) => queue(d, move(d, { opacity: [0, 1], scale: [0, 1] }, 260, { delay: 160 + Math.min(i * 22, 500) })));
+      });
+    }
+    // Biểu đồ nằm dưới màn hình chờ cuộn tới mới chạy
+    watcher = new IntersectionObserver((list, o) => list.forEach((e) => { if (e.isIntersecting) { o.unobserve(e.target); wait.get(e.target).forEach((a) => a.play()); } }), { rootMargin: '0px 0px -6% 0px' });
+    wait.forEach((_, c) => watcher.observe(c));
+
+    if (how?.enter) {
+      [...view.querySelectorAll('.cd')].filter((c) => c.getBoundingClientRect().top < innerHeight).forEach((c, i) => move(c, { opacity: [0, 1], transform: [`translate(${how.dir * 22}px,${how.dir ? 0 : 14}px)`, 'none'] }, 340, { delay: Math.min(i, 5) * 45 }));
+      view.querySelectorAll('.cal button').forEach((c, i) => move(c, { opacity: [0, 1], scale: [.88, 1] }, 260, { delay: 40 + i * 6 }));
+    } else if (how) {
+      view.querySelectorAll(how.part === 'month' ? PARTS.month : PARTS.day).forEach((x) => move(x, { opacity: [0, 1], transform: [`translateX(${how.dir * 24}px)`, 'none'] }, 280));
+      if (how.part === 'day' && how.month) view.querySelectorAll('#strip h2,#strip .tl,#stats>*').forEach((x) => move(x, { opacity: [0, 1], transform: [`translateX(${how.dir * 24}px)`, 'none'] }, 280));
+    } else {
+      view.querySelectorAll('.big').forEach((x, i) => was.big[i] && roll(x, was.big[i]));
+      if (was.date === date) view.querySelectorAll(ROWS).forEach((b) => {
+        const old = was.rows.get(rowKey(b));
+        if (old === b.textContent) return;
+        move(b, { backgroundColor: ['#bedbd3', '#bedbd300'], boxShadow: ['0 0 0 8px #bedbd3', '0 0 0 8px #bedbd300'] }, 1400, { easing: 'ease-out' });
+        if (old == null) move(b.parentElement, { opacity: [0, 1], transform: ['translateY(-12px)', 'none'] }, 320);
+      });
+    }
   }
 
   /* ---------- Điều hướng ---------- */
@@ -115,7 +220,7 @@
   const tab = () => (VIEWS.includes(location.hash.slice(1)) ? location.hash.slice(1) : 'ngay');
 
   function showSetup(message) {
-    for (const v of VIEWS) $('v-' + v).hidden = true;
+    for (const v of [...VIEWS, 'skel']) $('v-' + v).hidden = true;
     for (const x of ['nav', 'sync', 'open-settings']) $(x).hidden = true;
     $('v-setup').hidden = false;
     if (cfg) { $('su-url').value = cfg.url; $('su-key').value = cfg.key; }
@@ -124,30 +229,43 @@
 
   const dayOf = (iso) => data.days.find((d) => d.date === iso);
 
-  function render(slide) {
+  const place = () => tab() + date + month;
+  let drawn = '', lastTab = null; // đang hiện trang, ngày và tháng nào
+
+  function render(how) {
     if (!data) return;
     if (!dayOf(date)) date = date < data.days[0].date ? data.days[0].date : data.days[data.days.length - 1].date;
     if (month == null) month = dayOf(date).month;
-    $('v-setup').hidden = true;
+    $('v-setup').hidden = $('v-skel').hidden = true;
     for (const x of ['nav', 'sync', 'open-settings']) $(x).hidden = false;
-    const t = tab();
+    const t = tab(), view = $('v-' + t), enter = view.hidden, was = enter ? null : snap(view), link = $('nav').querySelector('[aria-current]');
     for (const v of VIEWS) $('v-' + v).hidden = v !== t;
     document.body.classList.toggle('day', t === 'ngay');
     if (t !== 'ngay') document.body.classList.remove('sheet');
     for (const a of $('nav').children) a.hash === '#' + t ? a.setAttribute('aria-current', 'page') : a.removeAttribute('aria-current');
-    ({ ngay: () => renderDay(slide), lich: renderCal, 'tien-do': renderProgress, tien: renderMoney, 'su-kien': renderEvents })[t]();
+    glide(link, $('nav').querySelector('[aria-current]'));
+    ({ ngay: renderDay, lich: renderCal, 'tien-do': renderProgress, tien: renderMoney, 'su-kien': renderEvents })[t]();
+    animate(view, enter ? { enter: true, dir: lastTab ? Math.sign(VIEWS.indexOf(t) - VIEWS.indexOf(lastTab)) : 0 } : how, was);
+    lastTab = t; drawn = place();
   }
 
-  function goDay(iso, slide) { if (dayOf(iso)) { date = iso; month = dayOf(iso).month; render(slide); } }
+  function goDay(iso) {
+    const d = dayOf(iso);
+    if (!d) return;
+    const dir = Math.sign(iso > date ? 1 : iso < date ? -1 : 0), far = d.month !== month;
+    date = iso; month = d.month;
+    render({ part: 'day', dir, month: far });
+  }
+  function goMonth(n) { const dir = Math.sign(n - month); month = n; render({ part: 'month', dir }); }
 
   /* ---------- Ngày ---------- */
   /** Chi sinh hoạt của một ngày, không tính ví tháng và sự kiện */
   const livingOf = ({ raw: r }) => total(r.mb) + total(r.momo) + total(r.cash) - total(r.monthly) - total(r.eventAmt);
   const dues = (d) => String(d.dueText || '').split(';').map((x) => x.trim()).filter(Boolean);
-  let stripAt = '';
+  let stripAt = null;
 
   function renderStrip() {
-    const days = data.days.filter((d) => d.month === month), old = $('strip').querySelector('.tl'), keep = old && stripAt === date + month ? old.scrollLeft : null;
+    const days = data.days.filter((d) => d.month === month), old = $('strip').querySelector('.tl'), keep = old && stripAt === month ? old.scrollLeft : null, from = old?.querySelector('[aria-pressed=true]'), fromAt = from && keep != null ? { offsetLeft: from.offsetLeft, offsetWidth: from.offsetWidth, day: from.dataset.go } : null;
     const top = Math.max(1, ...days.map((d) => Math.max(d.budget, livingOf(d))));
     $('strip').innerHTML = `<div class="head"><h2>${esc(data.months[month].name)}</h2><div class="pager">
         ${(date === data.today && month === dayOf(date).month) || !dayOf(data.today) ? '' : '<button class="quiet" data-today>Về hôm nay</button>'}
@@ -164,8 +282,9 @@
     const tl = $('strip').querySelector('.tl'), on = tl.querySelector('[aria-pressed=true]');
     if (keep != null) tl.scrollLeft = keep;
     const seen = !on || (on.offsetLeft >= tl.scrollLeft && on.offsetLeft + on.offsetWidth <= tl.scrollLeft + tl.clientWidth);
-    if (on && (keep == null || !seen)) tl.scrollLeft = on.offsetLeft - (tl.clientWidth - on.offsetWidth) / 2;
-    stripAt = date + month;
+    if (on && (keep == null || !seen || (fromAt && fromAt.day !== date))) tl.scrollTo({ left: on.offsetLeft - (tl.clientWidth - on.offsetWidth) / 2, behavior: keep == null || calm.matches ? 'auto' : 'smooth' });
+    if (fromAt && fromAt.day !== date) glide(fromAt, on);
+    stripAt = month;
   }
 
   /* ---------- Từng món trong ngày ---------- */
@@ -247,7 +366,7 @@
     });
   }
 
-  function renderDay(slide) {
+  function renderDay() {
     renderStrip();
     const d = dayOf(date), i = data.days.indexOf(d), r = d.raw, isToday = date === data.today, living = livingOf(d), m = data.months[d.month];
     // Hôm nay lấy số của sheet, vì sheet trừ cả phần đã vượt những ngày trước
@@ -261,7 +380,7 @@
       <div class="head"><h1>${esc(dayName(date))}</h1><div class="pager">
         <button class="arrow" data-day="${i - 1}" aria-label="Ngày trước" ${i ? '' : 'disabled'}>←</button>
         <button class="arrow" data-day="${i + 1}" aria-label="Ngày sau" ${i < data.days.length - 1 ? '' : 'disabled'}>→</button></div></div>
-      <div class="${slide ? 'slide-' + slide : ''}">
+      <div>
         <p class="mute">${word}</p>
         <p class="big ${left < 0 ? 'red' : ''}">${vnd(Math.abs(left))}</p>
         <div class="bar" style="margin:6px 0 8px"><i class="${left < 0 ? 'over' : ''}" style="width:${limit > 0 ? Math.min(100, living / limit * 100) : living > 0 ? 100 : 0}%"></i></div>
@@ -408,7 +527,16 @@
   /** Trên điện thoại khung nhập là một tấm trượt lên từ dưới */
   const sheetOpen = () => document.body.classList.contains('sheet');
   function sheet(open) {
-    document.body.classList.toggle('sheet', open);
+    const e = $('entry'), s = $('shade'), c = document.body.classList;
+    still(e, s);
+    if (open) {
+      c.add('sheet');
+      move(e, { transform: ['translateY(100%)', 'none'] }, 360);
+      move(s, { opacity: [0, 1] }, 260);
+    } else {
+      leave(s, { opacity: [1, 0] }, 200, () => {});
+      leave(e, { transform: ['none', 'translateY(100%)'] }, 220, () => c.remove('sheet'));
+    }
     (open ? $('amount') : $('open-entry')).focus({ preventScroll: true });
   }
   $('open-entry').onclick = () => sheet(true);
@@ -455,9 +583,16 @@
 
   function resetEntry() { $('amount').value = ''; $('note').value = ''; $('entry-err').textContent = ''; }
 
+  let kindAt = null;
   $('entry').addEventListener('change', (e) => {
-    if (e.target.name === 'kind') { $('entry-err').textContent = ''; drawFields(); }
-    if (e.target.name === 'purpose') syncEvents();
+    if (e.target.name === 'kind') {
+      $('entry-err').textContent = ''; drawFields();
+      const tabs = [...$('entry').querySelectorAll('.seg span')], on = e.target.nextElementSibling, dir = Math.sign(tabs.indexOf(on) - tabs.indexOf(kindAt || tabs[0]));
+      move(on, { transform: [`translateX(${(tabs.indexOf(kindAt || tabs[0]) - tabs.indexOf(on)) * 100}%)`, 'none'] }, 280, { pseudoElement: '::before' });
+      move($('fields'), { opacity: [0, 1], transform: [`translateX(${dir * 18}px)`, 'none'] }, 260);
+      kindAt = on;
+    }
+    if (e.target.name === 'purpose') { syncEvents(); move($('ev-name')?.parentElement, { opacity: [0, 1], transform: ['translateY(-8px)', 'none'] }, 220); }
     if (e.target.id === 'pay-type') {
       const d = data.debts.find((x) => x.name === e.target.value);
       if (d) {
@@ -486,13 +621,13 @@
     if (k === 'pay') { Object.assign(q, { type: $('pay-type').value, account: $('pay-from').value }); if (!q.type) { err.textContent = 'Chọn khoản cần trả.'; return; } }
     if (k === 'move') { Object.assign(q, { from: $('mv-from').value, to: $('mv-to').value }); if (q.from === q.to) { err.textContent = 'Hai tài khoản đang trùng nhau.'; return; } }
     const b = $('entry-go');
-    b.disabled = true; b.textContent = 'Đang ghi…';
+    ready(false, b, 'Đang ghi…');
     try {
       await write(q, `Đã ghi ${note ? note + ' ' : ''}${vnd(amount)} vào ${dayName(q.date)}`);
       resetEntry();
       if (k === 'pay') drawFields();
       if (sheetOpen()) sheet(false);
-    } catch (x) { err.textContent = x.message; } finally { b.disabled = false; b.textContent = `Ghi vào ${dayName(date)}`; }
+    } catch (x) { err.textContent = x.message; } finally { ready(true, b, `Ghi vào ${dayName(date)}`); }
   });
 
   /* ---------- Sửa cả ngày ---------- */
@@ -530,19 +665,28 @@
     });
   }
 
+  function closeDialog() {
+    const g = $('dlg'), form = g.firstChild;
+    if (!g.open || 'out' in g.dataset) return;
+    g.dataset.out = '';
+    leave(g, { opacity: [1, 0], transform: ['none', 'translateY(16px) scale(.97)'] }, 170, () => { delete g.dataset.out; if (g.firstChild === form) g.close(); });
+  }
+  $('dlg').addEventListener('cancel', (e) => { e.preventDefault(); closeDialog(); });
+
   function dialog(html, ok, save, extra) {
-    const g = $('dlg');
+    const g = $('dlg'), open = g.open;
+    still(g); delete g.dataset.out;
     g.innerHTML = `<form novalidate>${html}<p class="err" role="alert" style="margin-top:14px"></p><div class="acts"><button type="button" data-close>${ok ? 'Hủy' : 'Đóng'}</button>${extra ? `<button type="button" class="red" data-extra>${extra[0]}</button>` : ''}${ok ? `<button class="main">${ok}</button>` : ''}</div></form>`;
     const form = g.firstChild;
-    g.querySelector('[data-close]').onclick = () => g.close();
+    g.querySelector('[data-close]').onclick = closeDialog;
     const run = async (b, act) => {
       const err = form.querySelector('.acts').previousElementSibling, text = b.textContent, all = form.querySelectorAll('.acts button:not([data-close])');
-      all.forEach((x) => { x.disabled = true; }); b.textContent = 'Đang ghi…'; err.textContent = '';
-      try { await act(form); if (g.firstChild === form) g.close(); } catch (x) { err.textContent = x.message; b.textContent = text; all.forEach((y) => { y.disabled = false; }); }
+      all.forEach((x) => { x.disabled = true; }); ready(false, b, 'Đang ghi…'); err.textContent = '';
+      try { await act(form); if (g.firstChild === form) closeDialog(); } catch (x) { err.textContent = x.message; ready(true, b, text); all.forEach((y) => { y.disabled = false; }); }
     };
     form.onsubmit = (e) => { e.preventDefault(); if (save) run(g.querySelector('.acts .main'), save); };
     if (extra) g.querySelector('[data-extra]').onclick = (e) => run(e.target, extra[1]);
-    if (!g.open) g.showModal();
+    if (!open) g.showModal(); else move(form, { opacity: [0, 1], transform: ['translateX(18px)', 'none'] }, 240);
   }
 
   /* ---------- Lịch ---------- */
@@ -633,10 +777,10 @@
   }
 
   /** Cột là thực tế, đường là kế hoạch. Có `pair` thì kế hoạch cũng là cột, đứng cạnh thực tế. */
-  function planChart(title, note, pts, pair) {
+  function planChart(title, note, pts, pair, cls = '') {
     const { top, ticks } = scale(Math.max(...pts.map((p) => Math.max(p.plan, p.real || 0)))), n = pts.length, y = (v) => Math.max(0, v) / top * 100;
     const bar = (v, cls) => (v == null ? '<s></s>' : `<s class="${cls}" style="height:${y(v)}%"></s>`);
-    return `<div class="cd"><h2>${esc(title)}</h2><p class="hint">${esc(note)}</p><figure class="run pc"><div class="plot">
+    return `<div class="cd ${cls}"><h2>${esc(title)}</h2><p class="hint">${esc(note)}</p><figure class="run pc"><div class="plot">
       ${ticks.map((t) => `<span class="tick" style="bottom:${y(t)}%"><em>${short(t)}</em></span>`).join('')}
       ${pts.map((p, i) => `<button aria-label="${esc(p.tip)}" data-tip="${esc(p.tip)}" class="${p.now ? 'now' : ''}" style="left:${i / n * 100}%;width:${100 / n}%">${pair ? bar(p.plan, 'p') : ''}${bar(p.real, p.bad ? 'r bad' : 'r')}</button>`).join('')}
       ${pair ? '' : `<svg viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true"><polyline points="${pts.map((p, i) => `${((i + .5) / n * 100).toFixed(2)},${(100 - y(p.plan)).toFixed(2)}`).join(' ')}"/></svg>`}</div>
@@ -700,8 +844,8 @@
     $('v-tien-do').innerHTML = `<div class="cd head pg"><div><h1>Tiến độ kế hoạch</h1><p class="mute">Kịch bản "${esc(data.scenario.name)}". ${free ? `Dự kiến hết nợ vào ${esc(free.name)}.` : 'Chưa trả hết nợ trong 2027.'}</p></div>
         <div class="pager"><button class="arrow" data-month="${month - 1}" aria-label="Tháng trước" ${month ? '' : 'disabled'}>←</button><b>${esc(m.name)}</b><button class="arrow" data-month="${month + 1}" aria-label="Tháng sau" ${month < data.months.length - 1 ? '' : 'disabled'}>→</button></div></div>
       <div class="g2"><div class="cd"><h2>Cả kế hoạch, đến hôm nay</h2>${whole.map(goal).join('')}</div>
-        <div class="cd"><h2>Tháng ${esc(m.name.replace(/^T/, ''))}</h2>${monthly.map(goal).join('')}</div></div>
-      <div class="g2">${planChart(`Lũy kế chi trong ${m.name}`, `Cộng dồn từng ngày, gồm sự kiện, không gồm ví tháng.${prepaid > 0 ? ` Cột cao hơn đường vì đã chi trước ${vnd(early)} cho sự kiện.` : ''}`, byDay)}
+        <div class="cd by-month"><h2>Tháng ${esc(m.name.replace(/^T/, ''))}</h2>${monthly.map(goal).join('')}</div></div>
+      <div class="g2">${planChart(`Lũy kế chi trong ${m.name}`, `Cộng dồn từng ngày, gồm sự kiện, không gồm ví tháng.${prepaid > 0 ? ` Cột cao hơn đường vì đã chi trước ${vnd(early)} cho sự kiện.` : ''}`, byDay, 0, 'by-month')}
         ${planChart('Chi sinh hoạt theo tháng', 'Gồm ví tháng, không gồm sự kiện', byMonth('livingPlan', 'living', 1), 1)}
         ${planChart(`Tích lũy ${fund}`, `Số dư cuối mỗi tháng.${dip ? ` ${dip.name} giảm vì rút quỹ ra dùng theo kế hoạch.` : ''}`, byMonth('savedPlan', 'saved'))}
         ${planChart('Nợ còn lại', 'Cuối mỗi tháng, theo sổ trả nợ', byMonth('debtPlan', 'debt'))}</div>
@@ -806,12 +950,12 @@
     err.textContent = '';
     if (!okUrl(c.url)) { err.textContent = 'Địa chỉ phải có dạng https://script.google.com/macros/s/…/exec'; return; }
     if (!c.key) { err.textContent = 'Nhập khóa.'; return; }
-    b.disabled = true; b.textContent = 'Đang kết nối…';
+    ready(false, b, 'Đang kết nối…');
     try {
       const o = await call({ action: 'load' }, c);
       cfg = c; store.set('cfg', c); ++seq;
       accept(o.data);
-    } catch (x) { err.textContent = x.message; } finally { b.disabled = false; b.textContent = 'Kết nối'; }
+    } catch (x) { err.textContent = x.message; } finally { ready(true, b, 'Kết nối'); }
   });
 
   /* ---------- Sự kiện chung ---------- */
@@ -822,23 +966,23 @@
     const again = (sel) => document.querySelector(sel)?.focus({ preventScroll: true });
     if (s.go) {
       const inStrip = $('strip').contains(b);
-      goDay(s.go, s.go > date ? 1 : s.go < date ? -1 : 0);
+      goDay(s.go);
       if (inStrip) again(`#strip [data-go="${date}"]`); else window.scrollTo(0, 0);
-    } else if (s.day) goDay(data.days[+s.day].date, data.days[+s.day].date > date ? 1 : -1);
-    else if ('today' in s) goDay(data.today, data.today > date ? 1 : -1);
+    } else if (s.day) goDay(data.days[+s.day].date);
+    else if ('today' in s) goDay(data.today);
     else if ('edit' in s) editDay();
     else if (s.item) editItem(s.item);
     else if (s.split) splitItem(s.split);
     else if (s.open) { date = s.open; location.hash = 'ngay'; window.scrollTo(0, 0); }
-    else if (s.month) { month = +s.month; render(); }
-    else if (s.pick) { month = +s.pick; render(); document.querySelector(`[data-pick="${month}"]`).focus({ preventScroll: true }); }
+    else if (s.month) goMonth(+s.month);
+    else if (s.pick) { goMonth(+s.pick); document.querySelector(`[data-pick="${month}"]`).focus({ preventScroll: true }); }
     else if (s.balance) editBalance(+s.balance);
     else if (s.ev) editEvent(+s.ev);
     else if (b.id === 'sync' && !busy) refresh(true);
     else if (b.id === 'open-settings') settings();
   });
 
-  window.addEventListener('hashchange', () => { if (readLink()) return; if (data) { month = dayOf(date) ? dayOf(date).month : month; render(); window.scrollTo(0, 0); } });
+  window.addEventListener('hashchange', () => { if (readLink()) return; if (data) { month = dayOf(date) ? dayOf(date).month : month; window.scrollTo(0, 0); render(); window.scrollTo(0, 0); } });
 
   document.addEventListener('visibilitychange', () => {
     if (document.hidden || !cfg || !data || busy) return;
@@ -862,7 +1006,7 @@
     if (!cfg) showSetup();
     else {
       data = store.get('data');
-      if (data) render();
+      if (data) render(); else $('v-skel').hidden = false;
       const p = store.get('pending');
       refresh().then(() => {
         if (!p || !data) return;
