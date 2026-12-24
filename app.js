@@ -138,7 +138,7 @@
   const glide = (from, to) => { if (from && to && from !== to) move(to, { left: [from.offsetLeft - to.offsetLeft + 'px', '0px'], width: [from.offsetWidth + 'px', to.offsetWidth + 'px'] }, 300, { pseudoElement: '::before' }); };
   const ready = (on, b, text) => { b.disabled = !on; b.textContent = text; on ? b.removeAttribute('aria-busy') : b.setAttribute('aria-busy', 'true'); };
 
-  const BARS = '.bar i,.tl i,.months i,.pc s[class]', ROWS = '#day .it button';
+  const BARS = '.bar i,.bullet i,.tl i,.months i,.pc s[class]', ROWS = '#day .it button';
   const rowKey = (b) => b.dataset.item || b.dataset.split || b.textContent;
 
   /** Ghi lại độ dài thanh, số lớn và các dòng trước khi vẽ lại */
@@ -194,6 +194,7 @@
         f.querySelectorAll('.plot i').forEach((d, i) => queue(d, move(d, { opacity: [0, 1], scale: [0, 1] }, 260, { delay: 160 + Math.min(i * 22, 500) })));
       });
     }
+    if (how?.enter) view.querySelectorAll('.arc').forEach((c, i) => { const on = c.getAttribute('stroke-dasharray'); queue(c, move(c, { strokeDasharray: [`0 ${on.split(' ')[1]}`, on] }, 700, { delay: Math.min(i * 18, 260) })); });
     // Biểu đồ nằm dưới màn hình chờ cuộn tới mới chạy
     watcher = new IntersectionObserver((list, o) => list.forEach((e) => { if (e.isIntersecting) { o.unobserve(e.target); wait.get(e.target).forEach((a) => a.play()); } }), { rootMargin: '0px 0px -6% 0px' });
     wait.forEach((_, c) => watcher.observe(c));
@@ -216,8 +217,8 @@
   }
 
   /* ---------- Điều hướng ---------- */
-  const VIEWS = ['ngay', 'lich', 'tien-do', 'tien', 'su-kien'];
-  const tab = () => (VIEWS.includes(location.hash.slice(1)) ? location.hash.slice(1) : 'ngay');
+  const VIEWS = ['tong-quan', 'ngay', 'lich', 'tien-do', 'tien', 'su-kien'];
+  const tab = () => (VIEWS.includes(location.hash.slice(1)) ? location.hash.slice(1) : VIEWS[0]);
 
   function showSetup(message) {
     for (const v of [...VIEWS, 'skel']) $('v-' + v).hidden = true;
@@ -240,11 +241,11 @@
     for (const x of ['nav', 'sync', 'open-settings']) $(x).hidden = false;
     const t = tab(), view = $('v-' + t), enter = view.hidden, was = enter ? null : snap(view), link = $('nav').querySelector('[aria-current]');
     for (const v of VIEWS) $('v-' + v).hidden = v !== t;
-    document.body.classList.toggle('day', t === 'ngay');
+    document.body.classList.toggle('fab', t === 'ngay' || t === 'tong-quan');
     if (t !== 'ngay') document.body.classList.remove('sheet');
     for (const a of $('nav').children) a.hash === '#' + t ? a.setAttribute('aria-current', 'page') : a.removeAttribute('aria-current');
     glide(link, $('nav').querySelector('[aria-current]'));
-    ({ ngay: renderDay, lich: renderCal, 'tien-do': renderProgress, tien: renderMoney, 'su-kien': renderEvents })[t]();
+    ({ 'tong-quan': renderOverview, ngay: renderDay, lich: renderCal, 'tien-do': renderProgress, tien: renderMoney, 'su-kien': renderEvents })[t]();
     animate(view, enter ? { enter: true, dir: lastTab ? Math.sign(VIEWS.indexOf(t) - VIEWS.indexOf(lastTab)) : 0 } : how, was);
     lastTab = t; drawn = place();
   }
@@ -478,50 +479,89 @@
     plot.addEventListener('focusin', show); plot.addEventListener('focusout', () => { tip.textContent = rest0; });
   }
 
+  /* ---------- Dự báo ví ---------- */
+  const RENT = 'Tiền trọ', PAYDAY = ['Lương', 'Ứng lương'], MOMO = 'Momo Paylater';
+  const paysOf = (d) => ['pay1', 'pay2'].map((p) => ({ type: d.raw[p + 'Type'] || '', amount: total(d.raw[p]) }));
+  const paidFor = (days, test) => add(days, (d) => add(paysOf(d), (x) => (test(x.type) ? x.amount : 0)));
+  const isDebt = (type) => type !== RENT && !/^(Tất toán|Khác)/.test(type);
+  /** Phần còn thiếu của một khoản. Hóa đơn thật hay lệch kế hoạch một ít, lệch trong mức `slack` thì coi như đã xong. */
+  const unpaid = (due, paid, slack) => (paid >= due * (1 - slack) ? 0 : due - paid);
+  /** Nợ còn phải trả của kỳ đến hạn ngày d. Sheet đã tự trừ phần trả trước ngày đến hạn. */
+  const debtDue = (d) => Math.min(add(data.debts, (x) => Math.max(0, x.left)), d.date > data.today ? d.alloc[2] : unpaid(d.alloc[2], paidFor(data.days.filter((x) => x.date >= d.date && x.date <= data.today), isDebt), .02));
+  /** Tháng hiện tại; ngoài khoảng của lịch thì lấy tháng gần nhất */
+  const monthNow = () => dayOf(data.today)?.month ?? (data.today < data.days[0].date ? 0 : data.months.length - 1);
+
   /**
-   * Ví chi tiêu từng ngày trong 45 ngày tới: trừ ngân sách ngày, sự kiện, tiền trọ và nợ đến hạn, cộng thu nhập dự kiến.
-   * Khoản đã trả hoặc lương đã nhận trong tháng này được bù vào kế hoạch để không tính hai lần. Không tính ví tháng.
+   * Ví chi tiêu từng ngày, từ hôm nay đến hết tháng sau: trừ ngân sách ngày, ví tháng, sự kiện, tiền trọ và nợ đến hạn, cộng thu nhập dự kiến.
+   * Khoản đã trả hoặc lương đã nhận trong tháng này không tính lại. Chưa trừ tiền chuyển vào quỹ tích lũy.
+   * o: thay đổi muốn thử { rent, day, pot, adv: {n, to, back}, extra: {n, to} }
    */
-  function walletAhead() {
+  function walletPath(o = {}) {
     const at = data.days.findIndex((d) => d.date === data.today);
     if (at < 0) return null;
-    const month0 = data.days.filter((d) => d.month === data.days[at].month), bill = (d) => d.alloc[1] + d.alloc[2];
-    const SALARY = ['Lương', 'Ứng lương', 'Thưởng'];
-    const paid = add(month0, (d) => add(['pay1', 'pay2'], (p) => (/^(Tất toán|Khác)/.test(d.raw[p + 'Type'] || '') ? 0 : total(d.raw[p]))));
-    const got = add(month0, (d) => (SALARY.includes(d.raw.incomeType) ? total(d.raw.income) : 0));
-    const old = month0.filter((d) => d.date < data.today);
-    let owed = add(old, bill) - paid, came = Math.max(0, got - add(old, (d) => d.incomePlan)), w = data.money.wallet - data.money.leftToday;
-    if (owed > 0) { w -= owed; owed = 0; }
-    let low = null, first = null;
-    data.days.slice(at, at + 46).forEach((d, i) => {
-      let due = bill(d), inc = d.incomePlan;
-      const cut = Math.min(due, -owed); due -= cut; owed += cut;
-      const have = Math.min(inc, came); inc -= have; came -= have;
-      if (i) w -= d.budget;
+    const cur = data.days[at].month, now = data.days.filter((d) => d.month === cur), list = data.days.slice(at).filter((d) => d.month <= cur + 1), plan = [...now, ...list.filter((d) => d.month > cur)];
+    const flow = new Map(list.map((d) => [d.date, []])), incomes = [], rents = [];
+    // Khoản quá hạn thì tính vào hôm nay
+    const put = (date, n, why) => { if (Math.round(n)) flow.get(date < data.today ? data.today : date)?.push([n, why]); };
+
+    let paid = paidFor(now, (t) => t === RENT);
+    for (const d of plan) {
+      const own = d.month === cur, due = unpaid(d.alloc[1], own ? paid : 0, .15);
+      if (own) paid = Math.max(0, paid - d.alloc[1]);
+      if (!due) continue;
+      const to = d.date >= data.today && list.find((x) => x.date > d.date && x.incomePlan >= due && +x.date.slice(8) - +d.date.slice(8) <= 15 && x.month === d.month);
+      if (to) rents.push([d.date, to.date]);
+      put(o.rent && to ? to.date : d.date, -due, 'tiền trọ');
+    }
+    for (const d of plan) if (d.alloc[2]) put(d.date, -debtDue(d), 'trả nợ');
+
+    // Thưởng chỉ bù vào thu nhập dự kiến khi kế hoạch của tháng có thưởng
+    const usual = data.months.map((x) => x.incomePlan).sort((a, b) => a - b)[data.months.length >> 1], types = data.months[cur].incomePlan > usual * 1.02 ? [...PAYDAY, 'Thưởng'] : PAYDAY;
+    let got = add(now, (d) => (types.includes(d.raw.incomeType) ? total(d.raw.income) : 0));
+    for (const d of plan) {
+      const own = d.month === cur, n = unpaid(d.incomePlan, own ? got : 0, .15);
+      if (own) got = Math.max(0, got - d.incomePlan);
+      if (!n || d.date < data.today) continue;
+      put(d.date, n, 'thu nhập');
+      if (d.date > data.today) incomes.push({ date: d.date, n });
+    }
+    const pot = Math.max(0, add(now, potOf) - add(now, (d) => total(d.raw.monthly))), rest = Math.max(1, list.filter((d) => d.month === cur).length - 1);
+    if (o.adv) { put(o.adv.to, o.adv.n, 'ứng thêm'); put(o.adv.back, -o.adv.n, 'trừ phần đã ứng'); }
+    if (o.extra) put(o.extra.to, o.extra.n, 'nhận thêm');
+
+    let w = data.money.wallet, low = null, run = null;
+    const gaps = []; // các đợt ví âm: [ngày đầu, ngày cuối]
+    const points = list.map((d, i) => {
+      if (i) w -= o.day ? Math.min(d.budget, o.day) : d.budget; else w -= Math.max(0, data.money.leftToday);
+      if (d.month === cur) { if (i || rest === 1 && list[1]?.month !== cur) w -= pot / rest; } else if (potOf(d)) put(d.date, -Math.min(potOf(d), o.pot ?? Infinity), 'ví tháng');
       for (const e of data.events) {
         const from = e.from < data.today ? data.today : e.from;
         if (d.date >= from && d.date <= e.to) w -= Math.max(0, e.plan - e.spent) / Math.max(1, Math.round((new Date(e.to) - new Date(from)) / 864e5) + 1);
       }
-      w += inc - due;
+      const notes = flow.get(d.date);
+      w += add(notes, (x) => x[0]);
       if (!low || w < low.value) low = { date: d.date, value: w };
-      if (w < 0 && !first) first = d.date;
+      if (w >= 0) run = null; else if (run) run[1] = d.date; else gaps.push(run = [d.date, d.date]);
+      return { date: d.date, value: w, notes };
     });
-    return { ...low, first };
+    return { points, low, gaps, first: gaps[0]?.[0], end: list[list.length - 1].date, incomes, rents, days: list };
   }
+  const gapText = (gaps) => gaps.map(([a, b]) => (a === b ? `ngày ${dm(a)}` : `từ ${dm(a)} đến ${dm(b)}`)).join(' và ');
+  const walletAhead = () => { const p = walletPath(); return p && { ...p.low, first: p.first, end: p.end }; };
 
   function moneyStats() {
     const w = data.money, cur = dayOf(data.today), m = data.months[cur ? cur.month : 0], days = data.days.filter((d) => d.month === (cur ? cur.month : 0)), fund = data.accounts[1].name;
     const got = add(days, (d) => total(d.raw.income)), kept = add(days, toFund);
     const ahead = walletAhead(), all = add(data.debts, (d) => d.total), left = add(data.debts, (d) => d.left), over = data.debts.filter((d) => d.left <= 0).length;
     return `<div class="cd"><h2>Chỉ số chính</h2>${stats([
-      ahead && ['Ví chi tiêu thấp nhất', vnd(ahead.value), ahead.first ? `Ngày ${dm(ahead.date)}, bắt đầu thiếu từ ${dm(ahead.first)}` : `Ngày ${dm(ahead.date)}, trong 45 ngày tới`, ahead.value < 0],
+      ahead && ['Ví chi tiêu thấp nhất', vnd(ahead.value), ahead.first ? `Ngày ${dm(ahead.date)}, bắt đầu thiếu từ ${dm(ahead.first)}` : `Ngày ${dm(ahead.date)}, tính đến ${dm(ahead.end)}`, ahead.value < 0],
       ['Tài sản ròng ước tính', vnd(w.net), 'Tiền đang có trừ nợ theo kế hoạch', w.net < 0],
       [`Quỹ ${fund}`, vnd(w.saved), `Kế hoạch cuối ${m.name}: ${vnd(m.savedPlan)}`, w.saved < m.savedPlan],
       [`Thu nhập ${m.name}`, vnd(got), `Dự kiến ${vnd(m.incomePlan)}`],
       ['Tỷ lệ tích lũy', got ? Math.round(kept / got * 100) + '%' : 'Chưa có', `Phần thu nhập tháng này vào ${fund}, mục tiêu 20%`],
       ['Nợ đã giảm', `${(all ? (1 - left / all) * 100 : 0).toLocaleString('vi-VN', { maximumFractionDigits: 1 })}%`, `Trong ${vnd(all)}`],
       ['Khoản nợ đã xong', `${over}/${data.debts.length}`, `Còn ${data.debts.length - over} khoản`],
-    ])}${ahead ? '<p class="hint" style="margin-top:14px">Ví thấp nhất tính cả tiền trọ, nợ, ngân sách ngày, sự kiện và thu nhập dự kiến; chưa trừ ví tháng.</p>' : ''}</div>`;
+    ])}${ahead ? '<p class="hint" style="margin-top:14px">Ví thấp nhất tính cả tiền trọ, nợ, ngân sách ngày, ví tháng, sự kiện và thu nhập dự kiến, từ nay đến hết tháng sau.</p>' : ''}</div>`;
   }
 
   /** Trên điện thoại khung nhập là một tấm trượt lên từ dưới */
@@ -833,11 +873,7 @@
     const byMonth = (p, v, limit) => data.months.map((x, i) => ({ plan: x[p], real: x[v], bad: !!limit && x[v] > x[p], now: x === m0, label: esc(x.name.replace(/\/.*/, '')), minor: i % 2 === 1, tip: `${x.name}: ${x[v] == null ? '' : `thực tế ${vnd(x[v])}, `}kế hoạch ${vnd(x[p])}` }));
     const dip = data.months.find((x, i) => i && x.savedPlan < data.months[i - 1].savedPlan);
     // Từng khoản nợ
-    const payTo = (type) => add(data.days, (d) => (d.raw.pay1Type === type ? total(d.raw.pay1) : 0) + (d.raw.pay2Type === type ? total(d.raw.pay2) : 0));
-    const debts = data.debts.map((d) => {
-      const off = payTo('Tất toán ' + d.name), terms = d.monthly ? Math.min(d.periods, Math.round((d.paid - off) / d.monthly)) : 0;
-      return { ...d, terms, gain: off > 0 ? Math.max(0, (d.periods - terms) * d.monthly - off) : 0 };
-    });
+    const debts = debtsOf();
     const gain = add(debts, (d) => d.gain);
     const COLS = [['Thu nhập', 'incomePlan', 'income'], ['Sinh hoạt', 'livingPlan', 'living', 1], ['Sự kiện', 'eventPlan', 'event', 1], [`Tích lũy ${fund}`, 'savedPlan', 'saved'], ['Nợ còn lại', 'debtPlan', 'debt']];
     const at = document.querySelector('#v-tien-do .wide')?.scrollLeft || 0;
@@ -855,6 +891,262 @@
         <tbody>${data.months.map((x) => `<tr class="${x === m ? 'on' : ''}"><th scope="row">${esc(x.name)}</th>${COLS.map(([, p, v, cap]) => `<td>${num(x[p])}</td><td class="${cap && x[v] > x[p] ? 'red' : ''}">${x[v] == null ? '' : num(x[v])}</td>`).join('')}</tr>`).join('')}</tbody></table></div><p class="hint" style="margin-top:10px">Ô trống là tháng chưa tới.</p></div>`;
     document.querySelector('#v-tien-do .wide').scrollLeft = at;
     $('v-tien-do').querySelectorAll('.run').forEach((f) => chartTips(f.querySelector('.plot'), f.querySelector('figcaption')));
+  }
+
+  /* ---------- Tổng quan ---------- */
+  /** Số tiền viết gọn: 1,5 tr hoặc 250k */
+  const tr = (n, d = 1) => (Math.abs(n) < 1e6 && d < 2 ? (Math.round(n / 1e3) ? short(n) : '0đ') : (n < 0 ? '−' : '') + (Math.abs(n) / 1e6).toLocaleString('vi-VN', { maximumFractionDigits: d }) + '\u00a0tr');
+  const share = (a, b) => { const p = b > 0 ? a / b * 100 : 0; return (p && p < 10 ? p.toLocaleString('vi-VN', { maximumFractionDigits: 1 }) : Math.round(p)) + '%'; };
+  // Màu theo khoản, không theo thứ hạng, để một khoản luôn giữ một màu
+  const OWE = ['s3', 's2', 's4', 's5', 's1', 's6', 'gray'].map((c) => `var(--${c})`);
+
+  /** Một cung tròn trong khung 200 × 200; from và len là phần của vòng */
+  const arc = (r, w, color, from, len, tip, cap = 'butt') => { const k = 2 * Math.PI * r, on = `${Math.max(len * k, .01).toFixed(2)} ${k.toFixed(2)}`; return `<circle class="arc" cx="100" cy="100" r="${r}" fill="none" stroke="${color}" stroke-width="${w}" stroke-linecap="${cap}" stroke-dasharray="${on}" stroke-dashoffset="${(-from * k).toFixed(2)}" transform="rotate(-90 100 100)"${tip ? ` data-tip="${esc(tip)}"` : ''}/>`; };
+  const dial = (body, label, mid = '', cls = '') => `<div class="dn ${cls}"><svg viewBox="0 0 200 200" role="img" aria-label="${esc(label)}">${body}</svg><div>${mid}</div></div>`;
+  const track = (r, w, color = 'var(--soft)') => `<circle cx="100" cy="100" r="${r}" fill="none" stroke="${color}" stroke-width="${w}"/>`;
+
+  function pie(parts, label, unit) {
+    const sum = add(parts, (x) => x.value), w = 27, r = 100 - w / 2, gap = parts.length > 1 ? 2.6 / (2 * Math.PI * r) : 0;
+    let from = 0;
+    const body = parts.map((x) => { const p = x.value / sum, s = arc(r, w, x.color, from + gap / 2, Math.max(p - gap, .004), `${x.name}: ${vnd(x.value)}, ${share(x.value, sum)}`); from += p; return s; }).join('');
+    return `<div class="pie">${dial(body || track(r, w), `${label}: ${parts.map((x) => `${x.name} ${share(x.value, sum)}`).join(', ') || 'chưa có'}`, `<b>${tr(sum)}</b><span class="hint">${esc(unit)}</span>`)}
+      <ul class="lg">${parts.map((x) => `<li><i style="--k:${x.color}"></i><span>${esc(x.name)}${[x.sub || []].flat().map((s) => `<small>${esc(s)}</small>`).join('')}</span><b>${tr(x.value)}</b><em>${share(x.value, sum)}</em></li>`).join('')}</ul></div>`;
+  }
+
+  /** Từng khoản nợ, thêm số kỳ đã trả và lãi bớt được khi tất toán sớm */
+  function debtsOf() {
+    return data.debts.map((d, i) => {
+      const off = paidFor(data.days, (t) => t === 'Tất toán ' + d.name), terms = d.monthly ? Math.min(d.periods, Math.round((d.paid - off) / d.monthly)) : 0;
+      return { ...d, terms, gain: off > 0 ? Math.max(0, (d.periods - terms) * d.monthly - off) : 0, color: OWE[i % OWE.length] };
+    });
+  }
+
+  function spentParts(days, all) {
+    const events = data.events.map((e) => [e.name, add(days, (d) => (d.raw.eventName === e.name ? total(d.raw.eventAmt) : 0))]).filter((x) => x[1]).sort((a, b) => b[1] - a[1]);
+    // Tính cả kế hoạch thì khoản quẹt Momo đã nằm trong tiền chi, trả lại Momo không phải là chi thêm
+    const again = all ? Math.min(paidFor(days, (t) => t === MOMO), add(days, (d) => total(d.raw.momo))) : 0;
+    return [
+      { name: 'Tiền trọ', value: paidFor(days, (t) => t === RENT), color: 'var(--s4)' },
+      { name: 'Trả nợ', value: paidFor(days, (t) => t !== RENT) - again, color: 'var(--s3)', sub: again ? 'Không tính lại khoản đã quẹt Momo' : '' },
+      { name: 'Sự kiện', value: add(days, (d) => total(d.raw.eventAmt)), color: 'var(--s2)', sub: events.slice(0, 3).map(([n, v]) => `${n}: ${tr(v)}`) },
+      { name: 'Ví tháng', value: add(days, (d) => total(d.raw.monthly)), color: 'var(--s5)' },
+      { name: 'Sinh hoạt hằng ngày', value: add(days, livingOf), color: 'var(--s6)' },
+    ].filter((x) => x.value > 0);
+  }
+
+  /** Các việc cần để ý, gấp nhất đứng trước: [mức, tiêu đề, giải thích, trang để xử lý] */
+  function alertsOf(path, days, m) {
+    const w = data.money, today = data.today, out = { gap: [], chuy: [], nhac: [] }, put = (lv, ...x) => out[lv].push([lv, ...x]);
+    const upto = days.filter((d) => d.date <= today), late = upto.filter((d) => d.date < today && debtDue(d) > 0), next = data.days.find((d) => d.date >= today && debtDue(d) > 0);
+    for (const d of late) put('gap', `Chưa thấy ghi trả nợ ngày ${dm(d.date)}`, `Còn ${vnd(debtDue(d))}. Nếu đã trả rồi thì ghi vào sổ.`, 'ngay');
+    if (w.spare < 0) put('gap', `Cuối tháng này sẽ thiếu ${vnd(-w.spare)}`, `Ví có ${vnd(w.wallet)}, còn phải trả ${vnd(w.fixedLeft)}${next && next.month > monthNow() ? ` gồm cả kỳ nợ ${dm(next.date)}` : ''}, sinh hoạt và sự kiện còn ${vnd(w.livingLeft + w.eventLeft)}.`, 'tien');
+    if (path?.first && path.points.length > 1) put('gap', `Ví sẽ âm ${gapText(path.gaps)}`, `Thấp nhất ${vnd(path.low.value)} vào ${dm(path.low.date)}. Thử các cách bù ở phần dự báo bên dưới.`, '');
+    if (m.event > m.eventPlan) {
+      const e = data.events.filter((x) => x.spent > x.plan && x.from >= days[0].date && x.from <= days[days.length - 1].date).sort((a, b) => b.spent - b.plan - a.spent + a.plan)[0];
+      put('chuy', `Sự kiện vượt ${vnd(m.event - m.eventPlan)}`, e ? `${e.name} đã chi ${vnd(e.spent)}, dự tính ${vnd(e.plan)}.` : `Đã chi ${vnd(m.event)}, dự tính ${vnd(m.eventPlan)}.`, 'su-kien');
+    }
+    const pace = add(upto, (d) => d.budget + potOf(d));
+    if (m.living > pace && upto.length) put('chuy', `Sinh hoạt vượt nhịp chi ${vnd(m.living - pace)}`, `Đã chi ${vnd(m.living)}, đến hôm nay chỉ nên ở mức ${vnd(pace)}.`, 'tien-do');
+    const later = add(days, (d) => total(d.raw.momo));
+    if (later) put('chuy', `Quẹt Momo trả sau ${vnd(later)}`, `Trong ${m.name}, cộng vào nợ và phải trả hết ở kỳ tới.`, 'tien');
+    for (const a of data.accounts) if (a.actual != null && a.actual !== a.balance) put('nhac', `Nhập lại số dư ${a.name}`, `Số thực tế đang ghi ${vnd(a.actual)}, lệch sổ ${vnd(Math.abs(a.actual - a.balance))}.`, 'tien');
+    const blank = upto.filter((d) => d.date < today && d.spent == null);
+    if (blank.length) put('nhac', `${blank.length} ngày chưa ghi sổ`, `${blank.slice(0, 5).map((d) => dm(d.date)).join(', ')}${blank.length > 5 ? '…' : ''}. Ngày không tiêu gì thì nhập 0.`, 'lich');
+    const lent = lentOut();
+    if (lent) put('nhac', `Cho mượn ${vnd(lent)} chưa thấy trả`, 'Khi nhận lại, ghi Thu, loại Thu hồi tiền cho mượn.', 'ngay');
+    return [...out.gap, ...out.chuy, ...out.nhac];
+  }
+  /** Tiền cho mượn đọc theo tên món trong nhật ký, trừ phần đã nhận lại */
+  const lentOut = () => Math.max(0, sumOf((data.items || []).filter((x) => x.kind === 'Chi' && /cho\s.*mượn/i.test(x.name))) - sumOf((data.items || []).filter((x) => x.kind === 'Thu' && (x.cat === 'Thu hồi tiền cho mượn' || /mượn/i.test(x.name)))));
+  const LEVEL = { gap: 'Gấp', chuy: 'Chú ý', nhac: 'Nhắc' };
+  const sign = (lv) => `<svg class="ic" viewBox="0 0 22 22" aria-hidden="true">${{ gap: '<path d="M11 3 20 18.5H2z"/><path d="M11 9v4M11 15.8v.1"/>', chuy: '<circle cx="11" cy="11" r="8.5"/><path d="M11 6.8v5M11 15v.1"/>', nhac: '<circle cx="11" cy="11" r="8.5"/><path d="M11 6.5V11l3 2"/>', ok: '<circle cx="11" cy="11" r="8.5"/><path d="m7.5 11.3 2.5 2.4 4.6-5"/>' }[lv]}</svg>`;
+
+  function alertBox(list, open) {
+    if (!list.length) return `<div class="cd alerts ok">${sign('ok')}<p><b>Không có cảnh báo nào.</b> Mọi thứ đang theo kế hoạch.</p></div>`;
+    const say = ([lv, title, text]) => `${sign(lv)}<span><b>${esc(title)}</b><small>${esc(text)}</small></span>`;
+    const row = (x) => (x[3] ? `<a class="al ${x[0]}" href="#${x[3]}">${say(x)}<em>${LEVEL[x[0]]}</em></a>` : `<button class="al ${x[0]}" data-jump="fc">${say(x)}<em>${LEVEL[x[0]]}</em></button>`);
+    return `<details class="cd alerts ${list[0][0]}" ${open ? 'open' : ''}><summary>${say(list[0])}<h2>${list.length} việc cần để ý</h2><i class="more">${list.length > 1 ? `Xem cả ${list.length} cảnh báo` : 'Xem'}</i><i class="less">Thu gọn</i></summary><div>${list.map(row).join('')}</div></details>`;
+  }
+
+  const bullet = ([name, value, plan, cap]) => {
+    const top = Math.max(value, plan, 1) * 1.08, over = cap && value > plan;
+    return `<div class="bt"><div class="row"><span>${esc(name)}</span><span><b>${vnd(value)}</b></span></div><div class="bullet"><i class="${over ? 'over' : ''}" style="width:${value / top * 100}%"></i><u style="left:${plan / top * 100}%"></u></div>
+      <div class="row hint"><span class="${over ? 'red' : ''}">${over ? `Vượt ${vnd(value - plan)}` : value >= plan ? 'Đủ như kế hoạch' : `${share(value, plan)} kế hoạch`}</span><span>Kế hoạch ${vnd(plan)}</span></div></div>`;
+  };
+
+  /** Bốn vòng lồng nhau, vòng nào càng đầy càng tốt */
+  function goalRings(days, owed) {
+    const w = data.money, logged = days.filter((d) => d.spent != null), bad = logged.filter((d) => d.diff < 0), gone = days.filter((d) => d.date <= data.today);
+    const all = add(owed, (d) => d.total), left = add(owed, (d) => d.left), next = data.days.find((d) => d.date >= days[0].date && debtDue(d) > 0), need = next ? debtDue(next) : 0;
+    const list = [
+      need && [`Đủ tiền cho kỳ nợ ${dm(next.date)}`, w.wallet / need, share(Math.min(w.wallet, need), need), `Ví có ${tr(w.wallet, 2)}, cần ${tr(need, 2)}`, 's1'],
+      ['Ngày trong ngân sách', logged.length ? 1 - bad.length / logged.length : 0, logged.length ? `${logged.length - bad.length}/${logged.length}` : 'Chưa có', !logged.length ? 'Tháng này chưa ghi ngày nào' : bad.length ? `Vượt ngày ${bad.slice(-3).map((d) => dm(d.date)).join(', ')}` : 'Chưa vượt ngày nào', 's4'],
+      ['Ngày có ghi sổ', gone.length ? gone.filter((d) => d.spent != null).length / gone.length : 0, `${gone.filter((d) => d.spent != null).length}/${gone.length}`, gone.every((d) => d.spent != null) ? 'Chưa bỏ ngày nào' : 'Ngày không tiêu gì thì nhập 0', 's2'],
+      ['Nợ đã trả', all ? 1 - left / all : 1, share(all - left, all), left <= 0 ? 'Đã hết nợ' : need ? `Trả xong kỳ ${dm(next.date)} sẽ là ${share(all - left + need, all)}` : `Còn ${tr(left)}`, 's3'],
+    ].filter(Boolean);
+    const body = list.map(([name, p, text, , c], i) => { const r = 89 - i * 21; return track(r, 16, `color-mix(in srgb,var(--${c}) 17%,var(--card))`) + (p > 0 ? arc(r, 16, `var(--${c})`, 0, Math.min(p, .9999), `${name}: ${text}`, p > .08 ? 'round' : 'butt') : ''); }).join('');
+    return `<div class="goals">${dial(body, list.map((x) => `${x[0]} ${x[2]}`).join(', '))}<ul>${list.map((x) => `<li><i style="--k:var(--${x[4]})"></i><span>${esc(x[0])}<small>${esc(x[3])}</small></span><b>${x[2]}</b></li>`).join('')}</ul></div>`;
+  }
+
+  /** Mỗi khoản nợ một vòng, mỗi nấc là một kỳ */
+  function termRing(d) {
+    const n = Math.max(1, d.periods), done = d.left <= 0 ? n : d.terms, r = 90, w = 19, gap = n > 1 ? Math.min(3.4 / (2 * Math.PI * r), .3 / n) : 0;
+    const tip = `${d.name}: ${d.left <= 0 ? 'đã trả xong' : `đã trả ${done}/${n} kỳ, ${vnd(d.monthly)} mỗi kỳ`}`;
+    const body = Array.from({ length: n }, (_, i) => arc(r, w, i < done ? 'var(--ok)' : `color-mix(in srgb,${d.color} 42%,var(--card))`, i / n + gap / 2, 1 / n - gap, tip)).join('');
+    return `<li>${dial(body, tip, `<b>${d.left <= 0 ? 'Xong' : `${done}/${n}`}</b>`)}<span>${esc(d.name)}<b>${d.left <= 0 ? '0đ' : tr(d.left)}</b>${d.left > 0 ? `<small>${tr(d.monthly)} mỗi kỳ</small>` : ''}</span></li>`;
+  }
+
+  /**
+   * Nợ còn lại cuối mỗi tháng tách theo từng khoản. Sheet chỉ cho tổng theo tháng, nên trả dần từng kỳ rồi so với tổng:
+   * phần chênh phải đúng bằng số còn lại của một hay vài khoản được tất toán. Không khớp thì trả về null, biểu đồ chỉ vẽ tổng.
+   */
+  function debtByMonth(from) {
+    const walk = (left, k) => {
+      const out = [];
+      for (; k < data.months.length; k++) {
+        left = left.map((v, i) => Math.max(0, v - data.debts[i].monthly));
+        const extra = add(left, (v) => v) - data.months[k].debtPlan, near = (n) => Math.abs(n) <= 5e3;
+        if (!near(extra)) {
+          let hit = 0;
+          for (let set = 1; set < 1 << left.length && !hit; set++) if (near(left.reduce((a, v, i) => a + (set >> i & 1 ? v : 0), 0) - extra)) hit = set;
+          if (!hit) return null;
+          left = left.map((v, i) => (hit >> i & 1 ? 0 : v));
+        }
+        out.push(left);
+      }
+      return out;
+    };
+    return walk(data.debts.map((d) => d.total), 0)?.slice(from) || walk(data.debts.map((d) => d.left), from);
+  }
+
+  function debtChart(owed, k, free) {
+    const parts = debtByMonth(k), left = add(owed, (d) => d.left), cols = [{ label: 'Nay', name: 'Hôm nay', sum: left, by: owed.map((d) => d.left) }, ...data.months.slice(k).map((x, i) => ({ label: esc(x.name.replace(/\/.*/, '')), name: 'Cuối ' + x.name, sum: x.debtPlan, by: parts?.[i], free: x === free }))];
+    const { top, ticks } = scale(Math.max(...cols.map((c) => c.sum))), n = cols.length, used = owed.filter((d, i) => d.left > 0 || cols.some((c) => c.by?.[i] > 0));
+    return `<figure class="run pc stk"><div class="plot">${ticks.map((t) => `<span class="tick" style="bottom:${t / top * 100}%"><em>${t ? tr(t) : 0}</em></span>`).join('')}
+      ${cols.map((c, i) => { const by = c.by && (i || parts) ? c.by.map((v, j) => [v, owed[j].color, owed[j].name]).filter((x) => x[0] > 0) : c.sum > 0 ? [[c.sum, 'var(--acc)']] : [], tip = `${c.name}: ${c.sum > 0 ? `còn nợ ${vnd(c.sum)}${by.length > 1 ? `, gồm ${by.map((x) => `${x[2]} ${tr(x[0])}`).join(', ')}` : ''}` : 'hết nợ'}`; return `<button aria-label="${esc(tip)}" data-tip="${esc(tip)}" style="left:${i / n * 100}%;width:${100 / n}%">${by.map((x) => `<s class="bit" style="height:${x[0] / top * 100}%;background:${x[1]}"></s>`).join('')}${!i ? `<em>${tr(c.sum)}</em>` : c.free ? '<em>Hết nợ</em>' : ''}</button>`; }).join('')}</div>
+      <div class="ax" aria-hidden="true">${cols.map((c, i) => `<span class="${i % 2 ? 'minor' : ''}" style="left:${(i + .5) / n * 100}%">${c.label}</span>`).join('')}</div>
+      ${parts ? `<div class="key">${used.map((d) => `<span><i style="--k:${d.color}"></i>${esc(d.name)}</span>`).join('')}</div>` : ''}<figcaption class="hint">Chỉ hoặc chạm vào một cột để xem số.</figcaption></figure>`;
+  }
+
+  /* Phần "Thử thay đổi": chỉ tính trên màn hình, không ghi vào sheet */
+  const trial = { on: {}, n: {} };
+  function trialOptions(base) {
+    const round = (n, step) => Math.max(step, Math.round(n / step) * step), later = base.days.slice(1), pays = base.incomes, soon = base.first || later.find((d) => d.alloc[2] || d.alloc[1])?.date || later[0]?.date, lent = lentOut(), list = [];
+    const put = (id, name, sub, range) => { if (range) trial.n[id] = Math.min(range.max, Math.max(range.min, trial.n[id] ?? range.start)); list.push({ id, name, sub: typeof sub === 'function' ? sub(trial.n[id]) : sub, range }); };
+    if (!later.length) return list;
+    if (base.rents.length) put('rent', `Dời tiền trọ sang ${base.rents.map((x) => dm(x[1])).join(', ')}`, `Thay vì ${base.rents.map((x) => dm(x[0])).join(', ')}, cần hỏi chủ nhà`);
+    // Thiếu trước kỳ lương gần nhất thì ứng từ kỳ đó; nếu không thì ứng thêm ở kỳ lương nhỏ, trừ vào kỳ lớn ngay sau
+    const at = pays.findIndex((x, i) => pays[i + 1] && x.n < pays[i + 1].n), adv = pays[0] && base.first < pays[0].date ? { to: base.first, back: pays[0] } : at >= 0 && (!base.first || pays[at].date <= base.low.date) ? { to: pays[at].date, back: pays[at + 1] } : null;
+    if (adv) put('adv', `Ứng thêm lương ngày ${dm(adv.to)}`, (n) => `Lương ${dm(adv.back.date)} sẽ còn ${tr(adv.back.n - n)}`, { min: 5e5, max: round(adv.back.n, 5e5), step: 5e5, start: round(Math.min(2e6, adv.back.n / 2), 5e5) });
+    const mean = add(later, (d) => d.budget) / later.length, most = Math.max(...later.map((d) => d.budget));
+    if (mean > 25e3) put('day', 'Tiêu ít hơn mỗi ngày', (n) => `Tối đa ${vnd(n)}, kế hoạch trung bình ${vnd(round(mean, 1e3))}`, { min: 2e4, max: round(most, 5e3), step: 5e3, start: round(mean * .85, 5e3) });
+    const pot = later.find((d) => d.month > base.days[0].month && potOf(d));
+    if (pot) put('pot', `Nạp ví tháng ít hơn ngày ${dm(pot.date)}`, (n) => `${vnd(n)}, kế hoạch là ${vnd(potOf(pot))}`, { min: 0, max: potOf(pot), step: 5e4, start: round(potOf(pot) * .3, 5e4) });
+    if (soon) put('extra', 'Có thêm một khoản', (n) => `${vnd(n)} trước ngày ${dm(soon)}${lent ? ', như tiền bạn trả lại' : ''}`, { min: 1e5, max: 5e6, step: 1e5, start: lent ? round(lent, 1e5) : 5e5 });
+    trial.make = () => { const { on, n } = trial, has = (id) => on[id] && list.some((x) => x.id === id); return { rent: has('rent'), day: has('day') ? n.day : 0, pot: has('pot') ? n.pot : undefined, adv: has('adv') ? { n: n.adv, to: adv.to, back: adv.back.date } : null, extra: has('extra') ? { n: n.extra, to: soon } : null }; };
+    return list;
+  }
+
+  function forecast() {
+    const base = walletPath();
+    if (!base || base.points.length < 2) return null;
+    const list = trialOptions(base), now = walletPath(trial.make?.()), active = list.some((x) => trial.on[x.id]), n = now.points.length, all = [...base.points, ...now.points].map((p) => p.value);
+    const { ticks: steps } = scale((Math.max(0, ...all) - Math.min(0, ...all)) * .8), step = steps[1], hi = Math.ceil(Math.max(0, ...all) / step) * step, lo = Math.floor(Math.min(0, ...all) / step) * step || 0;
+    const W = 600, H = 240, y = (v) => (hi - v) / (hi - lo || 1) * H, zero = y(0), x = (i) => (i / n * W).toFixed(1);
+    const line = (q) => `M0 ${y(q.points[0].value).toFixed(1)}` + q.points.map((p, i) => `V${y(p.value).toFixed(1)}H${x(i + 1)}`).join(''), area = line(now) + `V${zero.toFixed(1)}H0Z`;
+    const half = (id, top, h, c) => `<clipPath id="${id}"><rect x="0" y="${top}" width="${W}" height="${h}"/></clipPath><g clip-path="url(#${id})"><path d="${area}" fill="${c}" opacity=".17"/><path d="${line(now)}" fill="none" stroke="${c}" stroke-width="2.5" stroke-linejoin="round" vector-effect="non-scaling-stroke"/></g>`;
+    const at = now.points.findIndex((p) => p.date === now.low.date), side = (at + .5) / n, up = active && now.low.value > base.low.value; // đường cũ nằm dưới thì để chữ lên trên
+    // Trục ngang chỉ ghi hôm nay, ngày cuối và các ngày có khoản lớn, chừa chỗ để chữ không chồng nhau
+    const marks = [], big = now.points.map((p, i) => [i, Math.max(0, ...p.notes.map((z) => Math.abs(z[0])))]).filter((z) => z[1] >= 5e5).sort((p, q) => q[1] - p[1]).map((z) => z[0]);
+    for (const i of [0, ...big, n - 1]) { const near = Math.min(9, ...marks.map((z) => Math.abs(z.i - i) / n)); if (near * 100 >= 5.5) marks.push({ i, minor: near * 100 < 13 }); }
+    const tip = (p) => `${dayName(p.date)}: còn ${vnd(p.value)}${p.notes.length ? '. ' + p.notes.map(([v, why], i) => `${i ? why : why[0].toUpperCase() + why.slice(1)} ${signed(v)}`).join(', ') : ''}`;
+    return { list, now, base, active, tips: now.points.map(tip), chart: `<figure class="run pc fcp"><div class="plot" tabindex="0" role="slider" aria-label="Ngày trong dự báo" aria-valuemin="1" aria-valuemax="${n}" aria-valuenow="1" aria-valuetext="${esc(tip(now.points[0]))}">
+        ${Array.from({ length: Math.round((hi - lo) / step) + 1 }, (_, i) => lo + i * step).map((t) => `<span class="tick ${Math.round(t) ? '' : 'zero'}" style="bottom:${(t - lo) / (hi - lo || 1) * 100}%"><em>${Math.round(t) ? tr(t) : 0}</em></span>`).join('')}
+        <svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" aria-hidden="true">${active ? `<path d="${line(base)}" fill="none" stroke="var(--mute)" stroke-width="1.5" stroke-dasharray="4 4" vector-effect="non-scaling-stroke"/>` : ''}${half('fc-up', 0, zero, 'var(--s1)')}${half('fc-down', zero, H - zero, 'var(--red)')}</svg>
+        <span class="cur" hidden></span><i class="${now.low.value < 0 ? 'bad' : ''}" style="left:${side * 100}%;top:${y(now.low.value) / H * 100}%"></i>
+        <b class="low ${up ? 'up' : ''}" style="${side > .5 ? `right:${Math.max(0, (1 - side) * 100 - (up ? 0 : 8))}%` : `left:${Math.max(0, side * 100 - (up ? 0 : 8))}%`};top:${y(now.low.value) / H * 100}%">${tr(now.low.value, 2)}, ${dm(now.low.date)}</b></div>
+        <div class="ax" aria-hidden="true">${marks.map((z) => `<span class="${z.minor ? 'minor' : ''}" style="left:${(z.i + .5) / n * 100}%">${dm(now.points[z.i].date)}</span>`).join('')}</div>
+        <div class="key"><span><i style="--k:var(--s1)"></i>Ví còn tiền</span>${now.first ? '<span><i style="--k:var(--red)"></i>Ví âm</span>' : ''}${active ? '<span><i class="ln dash"></i>Khi chưa đổi gì</span>' : ''}</div>
+        <figcaption class="hint">Kéo ngang trên biểu đồ để xem từng ngày.</figcaption></figure>` };
+  }
+
+  function drawForecast(first) {
+    const box = $('fc'), old = [...box.querySelectorAll('.fcp path')].map((p) => p.getAttribute('d')), f = forecast();
+    if (!f) { box.hidden = true; return; }
+    const { now, base } = f, less = now.low.value - base.low.value;
+    box.querySelector('.say').innerHTML = `<div><p class="mute">Ví thấp nhất từ nay đến ${dm(now.end)}</p><p class="big ${now.low.value < 0 ? 'red' : ''}">${tr(now.low.value, 2)}</p>
+      <p>${now.first ? `Ngày ${dm(now.low.date)}. Ví âm ${gapText(now.gaps)}.` : `Ngày ${dm(now.low.date)}, ví không bị âm.`}${f.active && Math.round(less) ? ` <b>${less > 0 ? 'Cao hơn' : 'Thấp hơn'} ${tr(Math.abs(less), 2)}</b> so với khi chưa đổi gì.` : ''}</p></div>`;
+    box.querySelector('.chart').innerHTML = f.chart;
+    if (first) box.querySelector('.try').innerHTML = f.list.map((x) => `<div class="tg"><label><span>${esc(x.name)}<small data-sub="${x.id}"></small></span><input type="checkbox" role="switch" data-try="${x.id}" ${trial.on[x.id] ? 'checked' : ''}></label>${x.range ? `<input type="range" data-amt="${x.id}" min="${x.range.min}" max="${x.range.max}" step="${x.range.step}" value="${trial.n[x.id]}" aria-label="${esc(x.name)}: số tiền">` : ''}</div>`).join('');
+    for (const x of f.list) { const s = box.querySelector(`[data-sub="${x.id}"]`), r = box.querySelector(`[data-amt="${x.id}"]`); s.textContent = x.sub; if (r) { r.hidden = !trial.on[x.id]; r.setAttribute('aria-valuetext', vnd(trial.n[x.id])); } }
+    const paths = [...box.querySelectorAll('.fcp path')].slice(-4);
+    if (!first) old.slice(-4).forEach((d, i) => { if (paths[i] && d !== paths[i].getAttribute('d')) move(paths[i], { d: [`path("${d}")`, `path("${paths[i].getAttribute('d')}")`] }, 320); });
+    scrub(box.querySelector('.fcp'), f.tips);
+  }
+
+  /** Kéo ngang, chỉ chuột hoặc dùng phím mũi tên để xem từng ngày */
+  function scrub(fig, tips) {
+    const plot = fig.querySelector('.plot'), cur = fig.querySelector('.cur'), cap = fig.querySelector('figcaption'), rest0 = cap.textContent, n = tips.length;
+    let at = -1;
+    const show = (i) => { at = Math.max(0, Math.min(n - 1, i)); cur.hidden = false; cur.style.left = at / n * 100 + '%'; cur.style.width = 100 / n + '%'; cap.textContent = tips[at]; plot.setAttribute('aria-valuenow', at + 1); plot.setAttribute('aria-valuetext', tips[at]); };
+    const hide = () => { at = -1; cur.hidden = true; cap.textContent = rest0; };
+    plot.onpointermove = plot.onpointerdown = (e) => { const b = plot.getBoundingClientRect(); show(Math.floor((e.clientX - b.left) / b.width * n)); };
+    plot.onpointerleave = (e) => { if (e.pointerType === 'mouse') hide(); };
+    plot.onfocus = () => { if (at < 0 && plot.matches(':focus-visible')) show(0); }; plot.onblur = hide;
+    plot.onkeydown = (e) => { const to = { ArrowLeft: at - 1, ArrowDown: at - 1, ArrowRight: at + 1, ArrowUp: at + 1, Home: 0, End: n - 1 }[e.key]; if (to != null) { e.preventDefault(); show(to); } };
+  }
+
+  let spendAll = false;
+  function renderOverview() {
+    const view = $('v-tong-quan'), w = data.money, k = monthNow(), m = data.months[k], days = data.days.filter((d) => d.month === k), fromStart = data.days.filter((d) => d.date <= data.today);
+    const owed = debtsOf(), left = add(owed, (d) => d.left), open = owed.filter((d) => d.left > 0).sort((a, b) => b.left - a.left), free = data.months.find((x) => x.debtPlan <= 0), opened = view.querySelector('.alerts')?.open;
+    const spend = spentParts(k && spendAll ? fromStart : days, k && spendAll), gone = days.filter((d) => d.date <= data.today).length;
+    view.innerHTML = `<div class="head top"><div><h1>Tổng quan</h1><p class="mute">${esc(dayName(data.today))}/${data.today.slice(0, 4)}, kịch bản "${esc(data.scenario.name)}"</p></div><button class="main new" data-new>Ghi khoản mới</button></div>
+      ${alertBox(alertsOf(walletPath(), days, m), opened)}
+      <div class="ov3"><div class="cd have"><h2>Tài sản đang có</h2><p class="big">${vnd(w.total)}</p>
+          <ul class="list">${data.accounts.map((a) => `<li class="${a.balance ? '' : 'mute'}"><span>${esc(a.name)}</span><span>${vnd(a.balance)}</span></li>`).join('')}</ul>
+          <div class="part"><div class="vs">${[['Đang có', w.total, ''], ['Đang nợ, theo giá tất toán', w.debt, 'owe']].map(([n, v, c]) => `<div class="row"><span>${n}</span><b>${tr(v)}</b></div><div class="bar"><i class="${c}" style="width:${Math.max(0, v) / Math.max(w.total, w.debt, 1) * 100}%"></i></div>`).join('')}</div>
+          <div class="row"><span>${w.leftToday < 0 ? 'Hôm nay đã vượt' : 'Hôm nay còn được tiêu'}</span><b class="${w.leftToday < 0 ? 'red' : ''}">${vnd(Math.abs(w.leftToday))}</b></div>
+          <div class="row"><span>Tài sản ròng ước tính</span><b class="${w.net < 0 ? 'red' : ''}">${vnd(w.net)}</b></div></div></div>
+        <div class="cd"><h2>Tiền đã đi đâu</h2>${k ? `<div class="seg sm" role="radiogroup" aria-label="Khoảng thời gian">${[[0, `Tháng ${esc(m.name.replace(/^T/, ''))}`], [1, `Từ ${dm(data.days[0].date)}`]].map(([v, t]) => `<label><input type="radio" name="scope" value="${v}" ${!!v === spendAll ? 'checked' : ''}><span>${t}</span></label>`).join('')}</div>` : ''}
+          ${pie(spend, 'Tiền đã chi', k && !spendAll ? `trong ${m.name}` : `từ ${dm(data.days[0].date)}`)}${spend.length ? '' : '<p class="mute">Chưa ghi khoản chi nào.</p>'}</div>
+        <div class="cd"><h2>Còn nợ ai</h2>${open.length ? pie(open.map((d) => ({ name: d.name, value: d.left, color: d.color })), 'Nợ còn lại', `${open.length} khoản`) : `<div class="pie">${dial(track(86.5, 27, 'var(--ok)'), 'Đã hết nợ', '<b>Hết nợ</b>')}</div>`}</div></div>
+      <div class="cd" id="fc"><h2>Dự báo ví chi tiêu</h2><div class="fcg"><div><div class="say"></div><div class="chart"></div></div>
+        <div class="side"><h3>Thử thay đổi</h3><p class="hint">Chỉ là thử, không ghi vào sheet.</p><div class="try"></div></div></div>
+        <p class="hint">Tính theo kế hoạch: ngân sách ngày, ví tháng, sự kiện, tiền trọ, nợ đến hạn và thu nhập dự kiến. Chưa trừ tiền chuyển sang ${esc(data.accounts[1].name)}.</p></div>
+      <div class="g2 ov2"><div class="cd"><h2>Vòng nào chưa đầy thì cần để ý</h2>${goalRings(days, owed)}</div>
+        <div class="cd"><h2>${esc(m.name)} so với kế hoạch</h2><p class="hint">Vạch đứng là mức kế hoạch cả tháng, đã qua ${gone}/${days.length} ngày.</p>${[['Thu nhập', m.income || 0, m.incomePlan], ['Sinh hoạt, gồm ví tháng', m.living || 0, m.livingPlan, 1], ['Sự kiện', m.event || 0, m.eventPlan, 1]].filter((x) => x[1] || x[2]).map(bullet).join('')}</div></div>
+      <div class="cd"><div class="row"><h2>Từng khoản nợ, mỗi nấc là một kỳ</h2><b>${left > 0 ? `Còn ${vnd(left)}` : 'Đã hết nợ'}</b></div><ul class="terms">${[...open, ...owed.filter((d) => d.left <= 0)].map(termRing).join('')}</ul></div>
+      ${left > 0 ? `<div class="cd"><div class="row"><h2>Nợ còn lại theo kế hoạch</h2><b>${free ? `Hết nợ ${esc(free.name)}` : 'Chưa hết nợ trong 2027'}</b></div>${debtChart(owed, k, free)}</div>` : ''}`;
+    drawForecast(true);
+    const bars = view.querySelector('.stk');
+    if (bars) chartTips(bars.querySelector('.plot'), bars.querySelector('figcaption'));
+  }
+
+  $('v-tong-quan').addEventListener('input', (e) => {
+    const t = e.target, s = t.dataset;
+    if (t.name === 'scope') { spendAll = t.value === '1'; render(); $('v-tong-quan').querySelector(`[name=scope][value="${t.value}"]`).focus({ preventScroll: true }); }
+    if (s.try) { trial.on[s.try] = t.checked; drawForecast(); }
+    if (s.amt) { trial.n[s.amt] = +t.value; drawForecast(); }
+  });
+
+  /** Hộp số nhỏ đi theo con trỏ trên các hình tròn */
+  const tipAt = (e) => {
+    const t = e.target.closest?.('svg [data-tip]'), box = $('tip');
+    box.hidden = !t;
+    if (!t) return;
+    box.textContent = t.dataset.tip;
+    const b = box.getBoundingClientRect();
+    box.style.left = Math.max(8, Math.min(innerWidth - b.width - 8, e.clientX - b.width / 2)) + 'px';
+    box.style.top = (e.clientY - b.height - 14 < 8 ? e.clientY + 20 : e.clientY - b.height - 14) + 'px';
+  };
+  for (const n of ['pointermove', 'pointerdown']) document.addEventListener(n, tipAt, { passive: true });
+  window.addEventListener('scroll', () => { $('tip').hidden = true; }, { passive: true });
+
+  let wantEntry = false; // vừa bấm "Ghi khoản mới" ở Tổng quan
+  function newEntry() {
+    if (dayOf(data.today)) { date = data.today; month = dayOf(date).month; }
+    wantEntry = true; location.hash = 'ngay';
   }
 
   /* ---------- Tiền & nợ ---------- */
@@ -978,11 +1270,15 @@
     else if (s.pick) { goMonth(+s.pick); document.querySelector(`[data-pick="${month}"]`).focus({ preventScroll: true }); }
     else if (s.balance) editBalance(+s.balance);
     else if (s.ev) editEvent(+s.ev);
+    else if ('new' in s) newEntry();
+    else if (s.jump) $(s.jump).scrollIntoView({ behavior: calm.matches ? 'auto' : 'smooth', block: 'start' });
     else if (b.id === 'sync' && !busy) refresh(true);
     else if (b.id === 'open-settings') settings();
   });
 
-  window.addEventListener('hashchange', () => { if (readLink()) return; if (data) { month = dayOf(date) ? dayOf(date).month : month; window.scrollTo(0, 0); render(); window.scrollTo(0, 0); } });
+  window.addEventListener('hashchange', () => { if (readLink()) return; if (data) { month = dayOf(date) ? dayOf(date).month : month; window.scrollTo(0, 0); render(); window.scrollTo(0, 0); }
+    if (wantEntry) { wantEntry = false; if (getComputedStyle($('open-entry')).display === 'none') $('amount').focus(); else sheet(true); }
+  });
 
   document.addEventListener('visibilitychange', () => {
     if (document.hidden || !cfg || !data || busy) return;
