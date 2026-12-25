@@ -491,9 +491,22 @@
   /** Tháng hiện tại; ngoài khoảng của lịch thì lấy tháng gần nhất */
   const monthNow = () => dayOf(data.today)?.month ?? (data.today < data.days[0].date ? 0 : data.months.length - 1);
 
+  /** Tên các khoản nợ cộng lại đúng bằng số phải trả. Không khớp, hay khớp nhiều cách, thì thôi không đoán. */
+  function debtNames(n) {
+    const open = data.debts.filter((d) => d.left > 0 && d.monthly > 0), fits = [];
+    for (let set = 1; set < 1 << open.length; set++) { const some = open.filter((_, i) => set >> i & 1); if (Math.abs(add(some, (d) => d.monthly) - n) < 1e3) fits.push(some); }
+    return fits.length === 1 ? fits[0].map((d) => `${d.name} ${num(d.monthly)}đ`).join(', ') : '';
+  }
+  /** Kỳ lớn nhất trong tháng là lương, các kỳ nhỏ hơn là ứng lương */
+  function payName(d, usual) {
+    const plan = data.months[d.month].incomePlan, most = Math.max(...data.days.filter((x) => x.month === d.month).map((x) => x.incomePlan));
+    return plan < usual / 2 ? 'thu nhập' : d.incomePlan < most ? 'ứng lương' : plan > usual * 1.02 ? 'lương và thưởng' : 'lương';
+  }
+
   /**
    * Ví chi tiêu từng ngày, từ hôm nay đến hết tháng sau: trừ ngân sách ngày, ví tháng, sự kiện, tiền trọ và nợ đến hạn, cộng thu nhập dự kiến.
    * Khoản đã trả hoặc lương đã nhận trong tháng này không tính lại. Chưa trừ tiền chuyển vào quỹ tích lũy.
+   * Mỗi điểm có `parts`: [số tiền, lý do, khoản riêng của ngày đó hay khoản ngày nào cũng có, chi tiết], cộng lại đúng bằng mức tăng giảm của ngày.
    * o: thay đổi muốn thử { rent, day, pot, adv: {n, to, back}, extra: {n, to} }
    */
   function walletPath(o = {}) {
@@ -502,7 +515,7 @@
     const cur = data.days[at].month, now = data.days.filter((d) => d.month === cur), list = data.days.slice(at).filter((d) => d.month <= cur + 1), plan = [...now, ...list.filter((d) => d.month > cur)];
     const flow = new Map(list.map((d) => [d.date, []])), incomes = [], rents = [];
     // Khoản quá hạn thì tính vào hôm nay
-    const put = (date, n, why) => { if (Math.round(n)) flow.get(date < data.today ? data.today : date)?.push([n, why]); };
+    const put = (date, n, why, more) => { if (Math.round(n)) flow.get(date < data.today ? data.today : date)?.push([n, date < data.today ? `${why} hạn ${dm(date)}` : why, true, more]); };
 
     let paid = paidFor(now, (t) => t === RENT);
     for (const d of plan) {
@@ -511,9 +524,9 @@
       if (!due) continue;
       const to = d.date >= data.today && list.find((x) => x.date > d.date && x.incomePlan >= due && +x.date.slice(8) - +d.date.slice(8) <= 15 && x.month === d.month);
       if (to) rents.push([d.date, to.date]);
-      put(o.rent && to ? to.date : d.date, -due, 'tiền trọ');
+      put(o.rent && to ? to.date : d.date, -due, o.rent && to ? `tiền trọ dời từ ${dm(d.date)}` : 'tiền trọ');
     }
-    for (const d of plan) if (d.alloc[2]) put(d.date, -debtDue(d), 'trả nợ');
+    for (const d of plan) if (d.alloc[2]) { const n = debtDue(d); put(d.date, -n, 'trả nợ', debtNames(n)); }
 
     // Thưởng chỉ bù vào thu nhập dự kiến khi kế hoạch của tháng có thưởng
     const usual = data.months.map((x) => x.incomePlan).sort((a, b) => a - b)[data.months.length >> 1], types = data.months[cur].incomePlan > usual * 1.02 ? [...PAYDAY, 'Thưởng'] : PAYDAY;
@@ -522,27 +535,30 @@
       const own = d.month === cur, n = unpaid(d.incomePlan, own ? got : 0, .15);
       if (own) got = Math.max(0, got - d.incomePlan);
       if (!n || d.date < data.today) continue;
-      put(d.date, n, 'thu nhập');
+      put(d.date, n, payName(d, usual));
       if (d.date > data.today) incomes.push({ date: d.date, n });
     }
     const pot = Math.max(0, add(now, potOf) - add(now, (d) => total(d.raw.monthly))), rest = Math.max(1, list.filter((d) => d.month === cur).length - 1);
     if (o.adv) { put(o.adv.to, o.adv.n, 'ứng thêm'); put(o.adv.back, -o.adv.n, 'trừ phần đã ứng'); }
     if (o.extra) put(o.extra.to, o.extra.n, 'nhận thêm');
 
-    let w = data.money.wallet, low = null, run = null;
+    let w = data.money.wallet, low = null, run = null, tet = false;
     const gaps = []; // các đợt ví âm: [ngày đầu, ngày cuối]
     const points = list.map((d, i) => {
-      if (i) w -= o.day ? Math.min(d.budget, o.day) : d.budget; else w -= Math.max(0, data.money.leftToday);
-      if (d.month === cur) { if (i || rest === 1 && list[1]?.month !== cur) w -= pot / rest; } else if (potOf(d)) put(d.date, -Math.min(potOf(d), o.pot ?? Infinity), 'ví tháng');
+      const daily = [], each = (n, why, once) => { if (Math.round(n)) daily.push([-n, why, !!once]); };
+      if (/Bắt đầu ngân sách Tết/.test(d.hint)) tet = true;
+      each(i ? (o.day ? Math.min(d.budget, o.day) : d.budget) : Math.max(0, data.money.leftToday), tet ? 'sinh hoạt và ngân sách Tết' : 'sinh hoạt');
+      if (/Hết ngân sách Tết/.test(d.hint)) tet = false;
+      if (d.month === cur) { if (i || rest === 1 && list[1]?.month !== cur) each(pot / rest, 'phần còn lại của ví tháng'); } else if (potOf(d)) put(d.date, -Math.min(potOf(d), o.pot ?? Infinity), 'nạp ví tháng');
       for (const e of data.events) {
         const from = e.from < data.today ? data.today : e.from;
-        if (d.date >= from && d.date <= e.to) w -= Math.max(0, e.plan - e.spent) / Math.max(1, Math.round((new Date(e.to) - new Date(from)) / 864e5) + 1);
+        if (d.date >= from && d.date <= e.to) each(Math.max(0, e.plan - e.spent) / Math.max(1, Math.round((new Date(e.to) - new Date(from)) / 864e5) + 1), `sự kiện "${e.name}"`, e.from === e.to);
       }
-      const notes = flow.get(d.date);
-      w += add(notes, (x) => x[0]);
+      const parts = [...flow.get(d.date), ...daily].sort((a, b) => b[2] - a[2] || Math.abs(b[0]) - Math.abs(a[0])), diff = add(parts, (x) => x[0]);
+      w += diff;
       if (!low || w < low.value) low = { date: d.date, value: w };
       if (w >= 0) run = null; else if (run) run[1] = d.date; else gaps.push(run = [d.date, d.date]);
-      return { date: d.date, value: w, notes };
+      return { date: d.date, value: w, diff, parts };
     });
     return { points, low, gaps, first: gaps[0]?.[0], end: list[list.length - 1].date, incomes, rents, days: list };
   }
@@ -1057,17 +1073,37 @@
     const half = (id, top, h, c) => `<clipPath id="${id}"><rect x="0" y="${top}" width="${W}" height="${h}"/></clipPath><g clip-path="url(#${id})"><path d="${area}" fill="${c}" opacity=".17"/><path d="${line(now)}" fill="none" stroke="${c}" stroke-width="2.5" stroke-linejoin="round" vector-effect="non-scaling-stroke"/></g>`;
     const at = now.points.findIndex((p) => p.date === now.low.date), side = (at + .5) / n, up = active && now.low.value > base.low.value; // đường cũ nằm dưới thì để chữ lên trên
     // Trục ngang chỉ ghi hôm nay, ngày cuối và các ngày có khoản lớn, chừa chỗ để chữ không chồng nhau
-    const marks = [], big = now.points.map((p, i) => [i, Math.max(0, ...p.notes.map((z) => Math.abs(z[0])))]).filter((z) => z[1] >= 5e5).sort((p, q) => q[1] - p[1]).map((z) => z[0]);
+    const marks = [], big = now.points.map((p, i) => [i, Math.max(0, ...p.parts.map((z) => (z[2] ? Math.abs(z[0]) : 0)))]).filter((z) => z[1] >= 5e5).sort((p, q) => q[1] - p[1]).map((z) => z[0]);
     for (const i of [0, ...big, n - 1]) { const near = Math.min(9, ...marks.map((z) => Math.abs(z.i - i) / n)); if (near * 100 >= 5.5) marks.push({ i, minor: near * 100 < 13 }); }
-    const tip = (p) => `${dayName(p.date)}: còn ${vnd(p.value)}${p.notes.length ? '. ' + p.notes.map(([v, why], i) => `${i ? why : why[0].toUpperCase() + why.slice(1)} ${signed(v)}`).join(', ') : ''}`;
-    return { list, now, base, active, tips: now.points.map(tip), chart: `<figure class="run pc fcp"><div class="plot" tabindex="0" role="slider" aria-label="Ngày trong dự báo" aria-valuemin="1" aria-valuemax="${n}" aria-valuenow="1" aria-valuetext="${esc(tip(now.points[0]))}">
+    const tip = (p, i) => `${dayName(p.date)}: còn ${vnd(p.value)}, ${turn(p.diff)} so với ${i ? 'hôm trước' : 'hiện giờ'}. ${upper(p.parts.map(([v, why, , more]) => `${why} ${signed(v)}${more ? ` (${more})` : ''}`).join('; '))}`;
+    const card = (p, i) => `<b>${dayName(p.date)}: còn ${vnd(p.value)}</b><span class="${p.diff < 0 ? 'red' : 'ok'}">${upper(turn(p.diff))} so với ${i ? 'hôm trước' : 'hiện giờ'}</span><ul>${p.parts.map(([v, why, , more]) => `<li><span>${esc(upper(why))}${more ? `<small>${esc(more)}</small>` : ''}</span><b>${signed(v)}</b></li>`).join('')}</ul>`;
+    const drop = now.points.reduce((a, p, i, all) => (p.diff < all[a].diff ? i : a), 0);
+    return { list, now, base, active, tips: now.points.map(tip), cards: now.points.map(card), why: whyList(now, active), chart: `<figure class="run pc fcp"><div class="plot" tabindex="0" role="slider" aria-label="Ngày trong dự báo" aria-valuemin="1" aria-valuemax="${n}" aria-valuenow="1" aria-valuetext="${esc(tip(now.points[0], 0))}">
         ${Array.from({ length: Math.round((hi - lo) / step) + 1 }, (_, i) => lo + i * step).map((t) => `<span class="tick ${Math.round(t) ? '' : 'zero'}" style="bottom:${(t - lo) / (hi - lo || 1) * 100}%"><em>${Math.round(t) ? tr(t) : 0}</em></span>`).join('')}
         <svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" aria-hidden="true">${active ? `<path d="${line(base)}" fill="none" stroke="var(--mute)" stroke-width="1.5" stroke-dasharray="4 4" vector-effect="non-scaling-stroke"/>` : ''}${half('fc-up', 0, zero, 'var(--s1)')}${half('fc-down', zero, H - zero, 'var(--red)')}</svg>
-        <span class="cur" hidden></span><i class="${now.low.value < 0 ? 'bad' : ''}" style="left:${side * 100}%;top:${y(now.low.value) / H * 100}%"></i>
+        ${now.points.map((p, i) => (p.parts.some((z) => z[2]) ? `<span class="spot ${p.diff < 0 ? 'down' : ''}" style="left:${(i + .5) / n * 100}%;top:${y(p.value) / H * 100}%"></span>` : '')).join('')}<span class="cur" hidden></span><i class="${now.low.value < 0 ? 'bad' : ''}" style="left:${side * 100}%;top:${y(now.low.value) / H * 100}%"></i>
         <b class="low ${up ? 'up' : ''}" style="${side > .5 ? `right:${Math.max(0, (1 - side) * 100 - (up ? 0 : 8))}%` : `left:${Math.max(0, side * 100 - (up ? 0 : 8))}%`};top:${y(now.low.value) / H * 100}%">${tr(now.low.value, 2)}, ${dm(now.low.date)}</b></div>
         <div class="ax" aria-hidden="true">${marks.map((z) => `<span class="${z.minor ? 'minor' : ''}" style="left:${(z.i + .5) / n * 100}%">${dm(now.points[z.i].date)}</span>`).join('')}</div>
-        <div class="key"><span><i style="--k:var(--s1)"></i>Ví còn tiền</span>${now.first ? '<span><i style="--k:var(--red)"></i>Ví âm</span>' : ''}${active ? '<span><i class="ln dash"></i>Khi chưa đổi gì</span>' : ''}</div>
-        <figcaption class="hint">Kéo ngang trên biểu đồ để xem từng ngày.</figcaption></figure>` };
+        <div class="key"><span><i style="--k:var(--s1)"></i>Ví còn tiền</span>${now.first ? '<span><i style="--k:var(--red)"></i>Ví âm</span>' : ''}${active ? '<span><i class="ln dash"></i>Khi chưa đổi gì</span>' : ''}<span><i class="pt"></i>Có khoản lớn hoặc khoản riêng</span></div>
+        <figcaption class="hint">Kéo ngang trên biểu đồ để xem vì sao ví tăng, giảm từng ngày.${now.points[drop].diff < 0 ? ` Ngày giảm nhiều nhất:<br>${card(now.points[drop], drop)}` : ''}</figcaption></figure>` };
+  }
+
+  const upper = (t) => t[0].toUpperCase() + t.slice(1);
+  const turn = (n) => (Math.round(n) ? `${n < 0 ? 'giảm' : 'tăng'} ${vnd(Math.abs(n))}` : 'không đổi');
+  /** Mỗi ngày có khoản riêng là một dòng; các ngày liền nhau chỉ có khoản hằng ngày giống nhau thì gộp lại. Cộng các dòng ra đúng số cuối. */
+  function whyList(path, active) {
+    const rows = [];
+    path.points.forEach((p, i) => {
+      const key = p.parts.some((x) => x[2]) ? '' : p.parts.map((x) => x[1]).sort().join('|') || '-', last = rows[rows.length - 1];
+      if (!key || last?.key !== key) { rows.push({ key, from: i, to: i, a: p.date, b: p.date, diff: p.diff, value: p.value, parts: p.parts.map((x) => [...x]) }); return; }
+      Object.assign(last, { to: i, b: p.date, diff: last.diff + p.diff, value: p.value });
+      for (const x of p.parts) last.parts.find((z) => z[1] === x[1])[0] += x[0];
+    });
+    const amount = (n) => (n > 0 ? '+' : '') + tr(n, Math.abs(n) < 1e6 ? 1 : 2);
+    return `<p class="hint">Bắt đầu từ ${vnd(data.money.wallet)} đang có trong ví${active ? ', đã tính các thay đổi đang thử' : ''}.</p>
+      <ul class="why">${rows.map((r) => `<li data-from="${r.from}" data-to="${r.to}"><span class="when">${r.a === r.b ? dm(r.a) : `${r.a.slice(5, 7) === r.b.slice(5, 7) ? +r.a.slice(8) : dm(r.a)}–${dm(r.b)}`}</span>
+        <span>${r.parts.length ? esc(upper(r.parts.map((x) => x[1] + (r.parts.length > 1 ? ' ' + amount(x[0]) : '')).join(', '))) : 'Không có khoản nào'}${r.parts.filter((x) => x[3]).map((x) => `<small>${esc(x[3])}</small>`).join('')}</span>
+        <b class="${r.diff < 0 ? 'red' : 'ok'}">${amount(r.diff)}</b><span class="left ${r.value < 0 ? 'red' : ''}">còn ${tr(r.value, Math.abs(r.value) < 1e6 ? 1 : 2)}</span></li>`).join('')}</ul>`;
   }
 
   function drawForecast(first) {
@@ -1081,22 +1117,24 @@
     for (const x of f.list) { const s = box.querySelector(`[data-sub="${x.id}"]`), r = box.querySelector(`[data-amt="${x.id}"]`); s.textContent = x.sub; if (r) { r.hidden = !trial.on[x.id]; r.setAttribute('aria-valuetext', vnd(trial.n[x.id])); } }
     const paths = [...box.querySelectorAll('.fcp path')].slice(-4);
     if (!first) old.slice(-4).forEach((d, i) => { if (paths[i] && d !== paths[i].getAttribute('d')) move(paths[i], { d: [`path("${d}")`, `path("${paths[i].getAttribute('d')}")`] }, 320); });
-    scrub(box.querySelector('.fcp'), f.tips);
+    box.querySelector('.whys').innerHTML = f.why;
+    const rows = [...box.querySelectorAll('.why li')];
+    scrub(box.querySelector('.fcp'), f.tips, f.cards, (i) => rows.forEach((r) => r.classList.toggle('on', i >= +r.dataset.from && i <= +r.dataset.to)));
   }
 
-  /** Kéo ngang, chỉ chuột hoặc dùng phím mũi tên để xem từng ngày */
-  function scrub(fig, tips) {
-    const plot = fig.querySelector('.plot'), cur = fig.querySelector('.cur'), cap = fig.querySelector('figcaption'), rest0 = cap.textContent, n = tips.length;
+  /** Kéo ngang, chỉ chuột hoặc dùng phím mũi tên để xem từng ngày. cards: bản trình bày đẹp hơn của tips (HTML đã làm sạch). */
+  function scrub(fig, tips, cards, seen = () => {}) {
+    const plot = fig.querySelector('.plot'), cur = fig.querySelector('.cur'), cap = fig.querySelector('figcaption'), rest0 = cap.innerHTML, n = tips.length;
     let at = -1;
-    const show = (i) => { at = Math.max(0, Math.min(n - 1, i)); cur.hidden = false; cur.style.left = at / n * 100 + '%'; cur.style.width = 100 / n + '%'; cap.textContent = tips[at]; plot.setAttribute('aria-valuenow', at + 1); plot.setAttribute('aria-valuetext', tips[at]); };
-    const hide = () => { at = -1; cur.hidden = true; cap.textContent = rest0; };
+    const show = (i) => { at = Math.max(0, Math.min(n - 1, i)); cur.hidden = false; cur.style.left = at / n * 100 + '%'; cur.style.width = 100 / n + '%'; if (cards) cap.innerHTML = cards[at]; else cap.textContent = tips[at]; seen(at); plot.setAttribute('aria-valuenow', at + 1); plot.setAttribute('aria-valuetext', tips[at]); };
+    const hide = () => { at = -1; cur.hidden = true; cap.innerHTML = rest0; seen(-1); };
     plot.onpointermove = plot.onpointerdown = (e) => { const b = plot.getBoundingClientRect(); show(Math.floor((e.clientX - b.left) / b.width * n)); };
     plot.onpointerleave = (e) => { if (e.pointerType === 'mouse') hide(); };
     plot.onfocus = () => { if (at < 0 && plot.matches(':focus-visible')) show(0); }; plot.onblur = hide;
     plot.onkeydown = (e) => { const to = { ArrowLeft: at - 1, ArrowDown: at - 1, ArrowRight: at + 1, ArrowUp: at + 1, Home: 0, End: n - 1 }[e.key]; if (to != null) { e.preventDefault(); show(to); } };
   }
 
-  let spendAll = false;
+  let spendAll = false, whyShut = false;
   function renderOverview() {
     const view = $('v-tong-quan'), w = data.money, k = monthNow(), m = data.months[k], days = data.days.filter((d) => d.month === k), fromStart = data.days.filter((d) => d.date <= data.today);
     const owed = debtsOf(), left = add(owed, (d) => d.left), open = owed.filter((d) => d.left > 0).sort((a, b) => b.left - a.left), free = data.months.find((x) => x.debtPlan <= 0), opened = view.querySelector('.alerts')?.open;
@@ -1113,12 +1151,14 @@
         <div class="cd"><h2>Còn nợ ai</h2>${open.length ? pie(open.map((d) => ({ name: d.name, value: d.left, color: d.color })), 'Nợ còn lại', `${open.length} khoản`) : `<div class="pie">${dial(track(86.5, 27, 'var(--ok)'), 'Đã hết nợ', '<b>Hết nợ</b>')}</div>`}</div></div>
       <div class="cd" id="fc"><h2>Dự báo ví chi tiêu</h2><div class="fcg"><div><div class="say"></div><div class="chart"></div></div>
         <div class="side"><h3>Thử thay đổi</h3><p class="hint">Chỉ là thử, không ghi vào sheet.</p><div class="try"></div></div></div>
+        <details class="wy" ${whyShut ? '' : 'open'}><summary><h3>Vì sao ví tăng, giảm</h3></summary><div class="whys"></div></details>
         <p class="hint">Tính theo kế hoạch: ngân sách ngày, ví tháng, sự kiện, tiền trọ, nợ đến hạn và thu nhập dự kiến. Chưa trừ tiền chuyển sang ${esc(data.accounts[1].name)}.</p></div>
       <div class="g2 ov2"><div class="cd"><h2>Vòng nào chưa đầy thì cần để ý</h2>${goalRings(days, owed)}</div>
         <div class="cd"><h2>${esc(m.name)} so với kế hoạch</h2><p class="hint">Vạch đứng là mức kế hoạch cả tháng, đã qua ${gone}/${days.length} ngày.</p>${[['Thu nhập', m.income || 0, m.incomePlan], ['Sinh hoạt, gồm ví tháng', m.living || 0, m.livingPlan, 1], ['Sự kiện', m.event || 0, m.eventPlan, 1]].filter((x) => x[1] || x[2]).map(bullet).join('')}</div></div>
       <div class="cd"><div class="row"><h2>Từng khoản nợ, mỗi nấc là một kỳ</h2><b>${left > 0 ? `Còn ${vnd(left)}` : 'Đã hết nợ'}</b></div><ul class="terms">${[...open, ...owed.filter((d) => d.left <= 0)].map(termRing).join('')}</ul></div>
       ${left > 0 ? `<div class="cd"><div class="row"><h2>Nợ còn lại theo kế hoạch</h2><b>${free ? `Hết nợ ${esc(free.name)}` : 'Chưa hết nợ trong 2027'}</b></div>${debtChart(owed, k, free)}</div>` : ''}`;
     drawForecast(true);
+    view.querySelector('.wy').ontoggle = (e) => { whyShut = !e.target.open; };
     const bars = view.querySelector('.stk');
     if (bars) chartTips(bars.querySelector('.plot'), bars.querySelector('figcaption'));
   }
