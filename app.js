@@ -38,7 +38,7 @@
   const store = {
     get(k) { try { return JSON.parse(localStorage.getItem('so:' + k)); } catch { return null; } },
     set(k, v) { try { localStorage.setItem('so:' + k, JSON.stringify(v)); } catch { /* chế độ riêng tư */ } },
-    clear() { ['cfg', 'data', 'pending'].forEach((k) => localStorage.removeItem('so:' + k)); },
+    clear() { ['cfg', 'data', 'pending', 'old'].forEach((k) => localStorage.removeItem('so:' + k)); },
   };
   let cfg = store.get('cfg'), data = null, date = isoToday(), month = null, seq = 0, busy = false, seenDay = date;
 
@@ -217,7 +217,7 @@
   }
 
   /* ---------- Điều hướng ---------- */
-  const VIEWS = ['tong-quan', 'ngay', 'lich', 'tien-do', 'tien', 'su-kien'];
+  const VIEWS = ['tong-quan', 'ngay', 'lich', 'xu-huong', 'tien-do', 'tien', 'su-kien'];
   const tab = () => (VIEWS.includes(location.hash.slice(1)) ? location.hash.slice(1) : VIEWS[0]);
 
   function showSetup(message) {
@@ -245,7 +245,7 @@
     if (t !== 'ngay') document.body.classList.remove('sheet');
     for (const a of $('nav').children) a.hash === '#' + t ? a.setAttribute('aria-current', 'page') : a.removeAttribute('aria-current');
     glide(link, $('nav').querySelector('[aria-current]'));
-    ({ 'tong-quan': renderOverview, ngay: renderDay, lich: renderCal, 'tien-do': renderProgress, tien: renderMoney, 'su-kien': renderEvents })[t]();
+    ({ 'tong-quan': renderOverview, ngay: renderDay, lich: renderCal, 'xu-huong': renderTrend, 'tien-do': renderProgress, tien: renderMoney, 'su-kien': renderEvents })[t]();
     animate(view, enter ? { enter: true, dir: lastTab ? Math.sign(VIEWS.indexOf(t) - VIEWS.indexOf(lastTab)) : 0 } : how, was);
     lastTab = t; drawn = place();
   }
@@ -1149,6 +1149,154 @@
     wantEntry = true; location.hash = 'ngay';
   }
 
+  /* ---------- Xu hướng: chi tiêu các tháng trước đặt cạnh tháng này ---------- */
+  // [mã, tên trong sheet, màu]. Thứ tự này cũng là thứ tự xếp chồng trong biểu đồ
+  const GROUPS = [['an', 'Ăn uống', 's1'], ['mua', 'Mua sắm, học, sức khỏe', 's5'], ['so', 'Điện thoại, mạng, đăng ký', 's4'], ['di', 'Đi lại', 's3'], ['choi', 'Đi chơi, sự kiện', 's2'], ['khac', 'Khác, chưa rõ', 'gray']];
+  const HOME = 'Tiền trọ, điện nước';
+  const groupKey = (name) => (name === HOME ? 'nha' : GROUPS.find((g) => g[1] === name)?.[0] || 'khac');
+  const groupName = (key) => (key === 'nha' ? HOME : GROUPS.find((g) => g[0] === key)[1]);
+  const OLD_CATS = {
+    an: ['Ăn ngoài', 'Đặt online', 'Đồ uống', 'Ăn vặt'], di: ['Di chuyển', 'Book grab', 'Xăng xe', 'Phí gửi xe', 'Bảo dưỡng xe'],
+    so: ['Điện thoại', 'Claude', 'Youtube', 'Google', 'Apple', 'Streaming supcription'], choi: ['Đi chơi cuối tuần', 'Đồ chơi', 'Game'], nha: ['Nhà ở', 'Tiền thuê nhà', 'Điện', 'Nước'],
+    mua: ['Quần áo', 'Đồ dùng cá nhân', 'Mỹ phẩm', 'Mua sắm đồ gia dụng', 'Cắt tóc', 'Cá nhân, làm đẹp'],
+  };
+  // Tiền ra khỏi tài khoản nhưng không phải chi tiêu. Khoản quẹt ví trả sau đã tính lúc mua nên lúc trả hóa đơn không tính lại
+  const NOT_SPENT = /^(Trả nợ|Hóa đơn ví điện tử|Cho mượn|Tiết kiệm)/, ROUND_UP = /tien le lam tron/i, NOT_SPENT_ITEM = /(^|\s)trả nợ|cho\s.*mượn|tiền lẻ tiết kiệm/i;
+  // Sổ này đã ghi MB, Momo và tiền mặt từ ngày đầu của lịch; từ ngày đó file cũ chỉ còn góp các khoản quẹt thẻ
+  const overlaps = (day, account) => day >= data.days[0].date && !/credit|tín dụng/i.test(account);
+
+  /** File xuất từ app chi tiêu cũ -> các dòng [ngày, nhóm, danh mục, số tiền, tài khoản] */
+  function readOldFile(text) {
+    let o;
+    try { o = JSON.parse(text); } catch { throw new Error('File này không phải JSON.'); }
+    const list = Array.isArray(o) ? o : o?.items;
+    if (!Array.isArray(list) || !list.length || !list.every((x) => /^\d{4}-\d\d-\d\d$/.test(x?.date) && x.amount >= 0 && x.category?.name)) throw new Error('File không đúng dạng xuất từ app chi tiêu cũ.');
+    if (o.total > list.length) throw new Error(`File chỉ có ${list.length} trong ${o.total} giao dịch. Hãy xuất lại đủ rồi nạp.`);
+    const rows = [];
+    for (const x of list) {
+      const cat = x.category.name.normalize('NFC').trim(), about = String(x.description || '').normalize('NFC'), account = x.account?.name || '', n = Math.round(x.amount);
+      if (x.type !== 'expense' || !n || NOT_SPENT.test(cat) || ROUND_UP.test(about) || about === 'Khởi tạo' || overlaps(x.date, account)) continue;
+      const key = Object.keys(OLD_CATS).find((k) => OLD_CATS[k].includes(cat)) || guess(cat);
+      rows.push([x.date, groupName(x.plan && key !== 'nha' ? 'choi' : key), cat, n, account]);
+    }
+    if (!rows.length) throw new Error('Không thấy khoản chi nào trong file.');
+    return { rows: rows.sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0)), skipped: list.length - rows.length };
+  }
+
+  /** Món ghi trên trang chỉ có tên, nên xếp nhóm theo từ trong tên */
+  const WORDS = [
+    ['khac', /^phí\s|^phi\s|^thu phi/], ['so', /điện thoại|(^|\s)(nạp|đt|data|mạng|cước|claude|youtube|google|apple|netflix|spotify|icloud)(\s|$)/], ['mua', /(^|\s)(học|khám|thuốc|giày|quần|áo|tóc)(\s|$)/],
+    ['an', /(^|\s)(ăn|uống|cơm|phở|bún|mì|bánh|lẩu|nước|cà phê|cafe|trà|sữa|cháo|xôi|chợ)(\s|$)/], ['di', /(^|\s)(xăng|grab|xe|taxi|bus)(\s|$)/], ['choi', /(^|\s)(chơi|game|phim|cgv)(\s|$)/], ['mua', /(^|\s)mua(\s|$)/],
+  ];
+  const guess = (name) => { const s = String(name || '').normalize('NFC').toLowerCase(); return WORDS.find((w) => w[1].test(s))?.[0] || 'khac'; };
+
+  /** Chi tiêu trong lịch: [ngày, nhóm, số tiền] */
+  function newSpends() {
+    const out = [];
+    for (const d of data.days) {
+      if (d.date > data.today) break;
+      const log = itemsOf(d).filter((x) => x.kind === 'Chi'), put = (g, n) => { if (n > 0) out.push([d.date, g, n]); };
+      for (const x of log) if (!NOT_SPENT_ITEM.test(x.name.normalize('NFC'))) put(x.cat === CAT.event ? 'choi' : guess(x.name), x.amount);
+      const left = total(d.raw.mb) + total(d.raw.momo) + total(d.raw.cash) - sumOf(log), event = Math.max(0, Math.min(left, catLeft(d, 'event')));
+      put('choi', event); put('khac', left - event);
+      for (const p of paysOf(d)) if (p.type === RENT) put('nha', p.amount); else if (/^Khác/.test(p.type)) put('khac', p.amount);
+    }
+    return out;
+  }
+
+  const oldRows = () => (data.history?.length ? data.history : store.get('old') || []);
+
+  /** Từng tháng: tổng mỗi nhóm và cộng dồn từng ngày, không tính tiền trọ. Tháng đầu thiếu ngày thì bỏ. */
+  function trendMonths() {
+    const rows = [...oldRows().filter((r) => !overlaps(r[0], r[4])).map((r) => [r[0], groupKey(r[1]), r[3]]), ...newSpends()].filter((r) => r[0] <= data.today);
+    const now = data.today.slice(0, 7), first = rows.reduce((a, r) => (r[0] < a ? r[0] : a), data.today), out = [];
+    for (let [y, m] = first.split('-').map(Number); ; m === 12 ? (y++, m = 1) : m++) {
+      const key = `${y}-${pad(m)}`;
+      if (key > now) break;
+      if (key === first.slice(0, 7) && +first.slice(8) > 5 && key !== now) continue;
+      const mine = rows.filter((r) => r[0].startsWith(key)), len = new Date(y, m, 0).getDate(), by = {}, day = Array(len).fill(0);
+      for (const [d, g, n] of mine) { by[g] = (by[g] || 0) + n; if (g !== 'nha') day[+d.slice(8) - 1] += n; }
+      let run = 0;
+      const upto = (k, g) => add(mine, (r) => (+r[0].slice(8) <= k && (g ? r[1] === g : r[1] !== 'nha') ? r[2] : 0));
+      out.push({ key, name: `T${m}/${y}`, label: `T${m}`, len, by, upto, sum: add(day, (v) => v), cum: day.map((v) => (run += v)) });
+    }
+    return out.slice(-12);
+  }
+
+  let vsPick = null; // tháng người dùng chọn để so, hoặc 'tb'. Chưa chọn thì so với tháng trước
+  function renderTrend() {
+    const all = trendMonths(), cur = all[all.length - 1], past = all.slice(0, -1), last3 = past.slice(-3), d0 = +data.today.slice(8), old = oldRows();
+    const mean = (f) => add(last3, f) / last3.length, span = last3.length > 1 ? `${last3[0].label}–${last3[last3.length - 1].label}` : '';
+    const picks = [...past.slice(-4).reverse().map((m) => [m.key, m.label]), ...(span ? [['tb', `Trung bình ${span}`]] : [])];
+    const trendVs = picks.some((p) => p[0] === vsPick) ? vsPick : picks[0]?.[0] ?? null;
+    const one = past.find((m) => m.key === trendVs);
+    const vs = one ? { name: one.name, label: one.label, sum: one.sum, upto: one.upto, at: (k) => one.cum[Math.min(k, one.len) - 1] }
+      : trendVs ? { name: `Trung bình ${span}`, label: 'Trung bình', sum: mean((m) => m.sum), upto: (k, g) => mean((m) => m.upto(k, g)), at: (k) => mean((m) => m.cum[Math.min(k, m.len) - 1]) } : null;
+    const now = cur.sum, then = vs ? vs.upto(d0) : 0, gap = now - then, diff = (n) => (Math.abs(n) < 500 ? 'Bằng' : `${n > 0 ? 'Cao hơn' : 'Thấp hơn'} ${Math.abs(n) < 1e6 ? short(n).replace('−', '') : tr(Math.abs(n), 2)}`);
+
+    // Cộng dồn từng ngày: đường tháng này dừng ở hôm nay, đường so sánh chạy hết tháng
+    const n = vs ? Math.max(cur.len, one?.len || 0) : cur.len, H = 240, { top, ticks } = scale(Math.max(now, vs?.sum || 0)), y = (v) => ((1 - v / top) * H).toFixed(1), x = (i) => ((i + .5) / n * 600).toFixed(1);
+    const path = (f, k) => 'M' + Array.from({ length: k }, (_, i) => `${x(i)} ${y(f(i + 1))}`).join('L');
+    const dayTips = Array.from({ length: n }, (_, i) => `Đến hết ngày ${i + 1}: ${[i < d0 && `${cur.label} ${vnd(cur.cum[i])}`, vs && `${vs.label} ${vnd(vs.at(i + 1))}`].filter(Boolean).join(', ')}`);
+    const lines = `<figure class="run pc fcp"><div class="plot" tabindex="0" role="slider" aria-label="Ngày trong tháng" aria-valuemin="1" aria-valuemax="${n}" aria-valuenow="${d0}" aria-valuetext="${esc(dayTips[d0 - 1])}">
+        ${ticks.map((t) => `<span class="tick" style="bottom:${t / top * 100}%"><em>${t ? tr(t) : 0}</em></span>`).join('')}
+        <svg viewBox="0 0 600 ${H}" preserveAspectRatio="none" aria-hidden="true">${vs ? `<path d="${path(vs.at, n)}" fill="none" stroke="var(--plan)" stroke-width="2" stroke-dasharray="6 4" vector-effect="non-scaling-stroke"/>` : ''}<path d="${path((k) => cur.cum[k - 1], d0)}" fill="none" stroke="var(--acc)" stroke-width="3" stroke-linejoin="round" stroke-linecap="round" vector-effect="non-scaling-stroke"/></svg>
+        <span class="cur" hidden></span><i style="left:${(d0 - .5) / n * 100}%;top:${(1 - now / top) * 100}%"></i></div>
+      <div class="ax" aria-hidden="true">${Array.from({ length: n }, (_, i) => i + 1).filter((k) => k === 1 || k === n || (k % 5 === 0 && k < n - 2)).map((k) => `<span style="left:${(k - .5) / n * 100}%">${k}</span>`).join('')}</div>
+      <div class="key"><span><i class="ln" style="--k:var(--acc)"></i>${cur.name}</span>${vs ? `<span><i class="ln dash2"></i>${esc(vs.name)}</span>` : ''}</div><figcaption class="hint">Kéo ngang trên biểu đồ để xem từng ngày.</figcaption></figure>`;
+
+    const rows = GROUPS.map(([g, name]) => ({ name, now: cur.by[g] || 0, then: vs ? vs.upto(d0, g) : 0 })).filter((r) => r.now || r.then).sort((a, b) => b.now - a.now), most = Math.max(1, ...rows.map((r) => Math.max(r.now, r.then))) * 1.02;
+    const groups = rows.map((r) => `<div class="bt"><div class="row"><span>${esc(r.name)}</span><b>${vnd(r.now)}</b></div><div class="bullet"><i style="width:${r.now / most * 100}%"></i>${vs ? `<u style="left:${r.then / most * 100}%"></u>` : ''}</div>
+      ${vs ? `<div class="row hint"><span class="${r.now - r.then >= 500 ? 'red' : ''}">${diff(r.now - r.then)}</span><span>${esc(vs.label)}: ${vnd(r.then)}</span></div>` : ''}</div>`).join('');
+
+    // Mỗi tháng một cột, chia theo nhóm
+    const hi = scale(Math.max(...all.map((m) => m.sum))), used = GROUPS.filter(([g]) => all.some((m) => m.by[g]));
+    const cols = `<figure class="run pc stk"><div class="plot">${hi.ticks.map((t) => `<span class="tick" style="bottom:${t / hi.top * 100}%"><em>${t ? tr(t) : 0}</em></span>`).join('')}
+      ${all.map((m, i) => { const by = GROUPS.filter(([g]) => m.by[g]), tip = `${m.name}${m === cur ? ` đến ${dm(data.today)}` : ''}: ${vnd(m.sum)}${by.length ? `, gồm ${by.map(([g, name]) => `${name} ${tr(m.by[g])}`).join('; ')}` : ''}`; return `<button aria-label="${esc(tip)}" data-tip="${esc(tip)}" style="left:${i / all.length * 100}%;width:${100 / all.length}%">${by.map(([g, , c]) => `<s class="bit" style="height:${m.by[g] / hi.top * 100}%;background:var(--${c})"></s>`).join('')}<em>${tr(m.sum)}</em></button>`; }).join('')}</div>
+      <div class="ax" aria-hidden="true">${all.map((m, i) => `<span style="left:${(i + .5) / all.length * 100}%">${m.label}</span>`).join('')}</div>
+      <div class="key">${used.map(([, name, c]) => `<span><i style="--k:var(--${c})"></i>${esc(name)}</span>`).join('')}</div><figcaption class="hint">Chỉ hoặc chạm vào một cột để xem số.</figcaption></figure>`;
+
+    const show = all.slice(-6), line = (name, f, cls = '') => `<tr class="${cls}"><th scope="row">${esc(name)}</th>${span ? `<td class="mute">${num(mean(f))}</td>` : ''}${show.map((m) => `<td>${num(f(m))}</td>`).join('')}</tr>`;
+    const table = `<div class="wide tt" tabindex="0" role="region" aria-label="Bảng chi tiêu theo tháng"><table><thead><tr><th>Nhóm</th>${span ? `<th>TB ${span}</th>` : ''}${show.map((m) => `<th>${m.name}</th>`).join('')}</tr></thead><tbody>
+      ${used.map(([g, name]) => line(name, (m) => m.by[g] || 0)).join('')}${line('Cộng, không tính trọ', (m) => m.sum, 'on')}${line(HOME, (m) => m.by.nha || 0)}${line('Tổng chi tiêu', (m) => m.sum + (m.by.nha || 0), 'on')}</tbody></table></div>`;
+
+    const load = (text, cls) => `<button type="button" class="${cls}" data-old>${text}</button>`;
+    const note = !old.length ? `<div class="cd oldbox"><div><h2>Thêm chi tiêu các tháng trước</h2><p class="mute">Chọn file "Chi tiêu 2026.json". Số liệu chỉ lưu ${data.history ? 'vào Google Sheet của bạn' : 'trên máy này'}, không đưa lên trang công khai.</p></div>${load('Chọn file', 'main')}</div>`
+      : data.history?.length ? '' : `<div class="cd oldbox"><p>Số liệu các tháng trước đang chỉ lưu trên máy này. ${data.history ? 'Lưu vào Google Sheet để xem được trên máy khác.' : 'Muốn xem trên điện thoại, hãy dán bản Code.gs mới vào Apps Script rồi triển khai phiên bản mới.'}</p>${data.history ? '<button type="button" class="main" data-old-save>Lưu vào sheet</button>' : ''}</div>`;
+    const at = document.querySelector('#v-xu-huong .wide')?.scrollLeft || 0;
+    $('v-xu-huong').innerHTML = `<div class="head top"><div><h1>Xu hướng chi tiêu</h1><p class="mute">Không tính tiền trọ, trả nợ, cho mượn và tiền để dành.</p></div></div>${note}
+      ${picks.length > 1 ? `<div class="vsp">${chips('trend-vs', `So ${cur.name} với`, picks, trendVs)}</div>` : ''}
+      <div class="g2 ov2"><div class="cd"><h2>${cur.name}, đến hết ${dm(data.today)}</h2><p class="big">${vnd(now)}</p>
+          ${vs ? `<p><b class="${gap >= 500 ? 'red' : ''}">${diff(gap)}</b> so với ${one ? `${esc(vs.name)} cùng kỳ` : `${esc(vs.name.toLowerCase().replace(/t(\d)/g, 'T$1'))} cùng kỳ`}${then && Math.abs(gap) >= 500 ? ` (${gap > 0 ? '+' : '−'}${Math.round(Math.abs(gap) / then * 100)}%)` : ''}.</p><p class="hint">Cùng kỳ, đến ngày ${d0}: ${vnd(then)}. Cả tháng: ${vnd(vs.sum)}.</p>` : ''}${lines}</div>
+        <div class="cd"><h2>${vs ? 'Nhóm nào tăng, nhóm nào giảm' : 'Theo nhóm'}</h2>${vs ? `<p class="hint">Vạch đứng là ${esc(one ? vs.name : 'mức trung bình')}, cũng tính đến ngày ${d0}.</p>` : ''}${groups || '<p class="mute">Tháng này chưa ghi khoản nào.</p>'}</div></div>
+      ${past.length ? `<div class="cd"><h2>Chi tiêu từng tháng</h2><p class="hint">${cur.label} mới tính đến ${dm(data.today)}.</p>${cols}</div>
+      <div class="cd"><h2>Bảng so sánh các tháng</h2>${table}</div>` : ''}
+      <p class="hint">Món thuộc sự kiện hay chuyến đi nằm hết trong nhóm Đi chơi, kể cả ăn uống và đi lại. Món ghi trên trang được xếp nhóm theo tên món. Tiền mặt của các tháng trước tính lúc rút.${old.length ? ` ${load('Nạp lại file cũ', 'quiet link')}` : ''}</p>
+      <input type="file" id="old-file" accept=".json,application/json" hidden>`;
+    if ($('v-xu-huong').querySelector('.wide')) $('v-xu-huong').querySelector('.wide').scrollLeft = at || 1e4;
+    scrub($('v-xu-huong').querySelector('.fcp'), dayTips);
+    const bars = $('v-xu-huong').querySelector('.stk');
+    if (bars) chartTips(bars.querySelector('.plot'), bars.querySelector('figcaption'));
+  }
+
+  /** Sheet chưa có Code.gs mới thì giữ tạm trên máy này */
+  async function saveOld(rows) {
+    if (data.history) { await write({ action: 'history', rows }, `Đã lưu ${rows.length} khoản cũ vào sheet`); store.set('old', null); } else { store.set('old', rows); toast('Đã lưu trên máy này', null, null, true); }
+    if (tab() === 'xu-huong') render();
+  }
+
+  $('v-xu-huong').addEventListener('change', async (e) => {
+    if (e.target.name === 'trend-vs') { vsPick = e.target.value; render(); $('v-xu-huong').querySelector(`[name=trend-vs][value="${vsPick}"]`).focus({ preventScroll: true }); }
+    if (e.target.id !== 'old-file' || !e.target.files[0]) return;
+    const text = await e.target.files[0].text();
+    e.target.value = '';
+    try {
+      const { rows, skipped } = readOldFile(text), day = (iso) => `${dm(iso)}/${iso.slice(0, 4)}`;
+      dialog(`<h2>Nạp chi tiêu cũ</h2><p>Có <b>${rows.length} khoản chi</b> từ ${day(rows[0][0])} đến ${day(rows[rows.length - 1][0])}, tổng <b>${vnd(add(rows, (r) => r[3]))}</b> gồm cả tiền trọ.</p>
+        <p class="hint" style="margin-top:8px">Bỏ qua ${skipped} giao dịch không phải chi tiêu (trả nợ, trả hóa đơn ví, cho mượn, tiết kiệm) hoặc đã có trong sổ này.</p>${oldRows().length ? '<p style="margin-top:8px">Số liệu cũ đã nạp trước đây sẽ được thay bằng file này.</p>' : ''}`, 'Nạp vào', () => saveOld(rows));
+    } catch (x) { toast(x.message); }
+  });
+
   /* ---------- Tiền & nợ ---------- */
   function renderMoney() {
     const w = data.money, owe = data.debts.reduce((a, d) => a + d.left, 0), m = data.months[month];
@@ -1271,6 +1419,8 @@
     else if (s.balance) editBalance(+s.balance);
     else if (s.ev) editEvent(+s.ev);
     else if ('new' in s) newEntry();
+    else if ('old' in s) $('old-file').click();
+    else if ('oldSave' in s) { ready(false, b, 'Đang lưu…'); saveOld(oldRows()).catch((x) => { toast(x.message); ready(true, b, 'Lưu vào sheet'); }); }
     else if (s.jump) $(s.jump).scrollIntoView({ behavior: calm.matches ? 'auto' : 'smooth', block: 'start' });
     else if (b.id === 'sync' && !busy) refresh(true);
     else if (b.id === 'open-settings') settings();

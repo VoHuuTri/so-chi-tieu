@@ -186,6 +186,11 @@ input[type=range]{min-height:36px;padding:0;border:0;background:none;accent-colo
 .wide thead tr:last-child th:first-child{position:static;text-align:right;padding-left:10px}.wide [colspan]{font-weight:600;color:var(--ink)}.wide thead th{padding-block:5px}
 .wide td:nth-child(even){color:var(--mute)}.wide td:nth-child(odd){font-weight:600}.wide .on th,.wide .on td{background:var(--soft)}
 
+/* Xu hướng */
+.vsp fieldset{margin:0}.oldbox{display:flex;align-items:center;justify-content:space-between;gap:14px 24px;flex-wrap:wrap}.oldbox>:first-child{flex:1 1 320px}.oldbox .main{width:auto;padding-inline:28px}
+.key .dash2{background:repeating-linear-gradient(90deg,var(--plan) 0 5px,transparent 5px 8px)}#v-xu-huong .big{margin:6px 0 2px}#v-xu-huong .fcp{margin-top:18px}#v-xu-huong .fcp .plot{margin-bottom:4px}
+.tt.tt table{min-width:760px}.tt.tt td{font-weight:400;color:var(--ink)}.tt.tt td.mute{color:var(--mute)}.tt.tt td:last-child,.tt.tt .on th,.tt.tt .on td{font-weight:600}.tt.tt thead tr th:first-child{position:sticky;left:0;text-align:left;padding-left:0}
+
 /* Tiền và nợ */
 .debt{padding:13px 0;border-top:1px solid var(--line);display:grid;gap:7px}.debt:first-of-type{border-top:0}
 .months{display:flex;align-items:flex-end;gap:clamp(2px,.7vw,10px);height:clamp(190px,22vw,270px)}
@@ -246,7 +251,7 @@ dialog[open]{animation:pop .26s cubic-bezier(.22,.8,.3,1)}dialog[open]::backdrop
   .g3,.g2,.st{grid-template-columns:minmax(0,1fr);grid-template-rows:none}
   .tl span{height:60px}.tl button{flex-basis:42px}
   nav{position:fixed;z-index:4;inset:auto 0 0;background:var(--card);border-top:1px solid var(--line);padding:6px 8px calc(6px + env(safe-area-inset-bottom));justify-content:space-around}
-  nav{gap:0}nav a{padding:12px 5px;font-size:13px;letter-spacing:-.01em}.owes{grid-template-columns:minmax(0,1fr)}.ax .minor{display:none}
+  nav{gap:0}nav a{padding:12px 3px;font-size:clamp(11px,3.3vw,13px);letter-spacing:-.02em}.tt.tt table{min-width:680px}.tt.tt th:first-child{max-width:130px}.owes{grid-template-columns:minmax(0,1fr)}.ax .minor{display:none}
   nav a[aria-current]{color:var(--acc)}
   header{padding-block:8px 4px}
   .page{padding-bottom:calc(84px + env(safe-area-inset-bottom))}#v-ngay,#v-tong-quan{padding-bottom:calc(150px + env(safe-area-inset-bottom))}
