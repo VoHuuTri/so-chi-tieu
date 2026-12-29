@@ -162,6 +162,12 @@ input[type=range]{min-height:36px;padding:0;border:0;background:none;accent-colo
 .pc.stk .plot button em{font-style:normal;font-weight:600;font-size:14px;color:var(--ink);white-space:nowrap;padding-bottom:3px}
 #tip{position:fixed;z-index:9;left:0;top:0;pointer-events:none;max-width:280px;padding:7px 12px;border-radius:10px;background:var(--ink);color:#f4faf8;font-size:14px;line-height:1.4}
 
+/* Điểm tài chính, kế hoạch sắp tới */
+.sc{align-items:start;margin-bottom:12px}.sc>div:first-child{display:grid;justify-items:center;gap:14px;text-align:center}.sc .dn{width:min(100%,200px)}.sc .dn b{font-size:46px;font-weight:500}.sc p b{display:block;font-size:20px}.sc p small{display:block;font-size:14px;color:var(--mute);margin-top:4px}
+.sc .owes{margin-top:0}.sc .debt{align-content:start}.sc .owes .debt:nth-child(-n+2){border-top:0;padding-top:4px}#score .link{min-height:32px;padding:0}.sc .bar i{height:100%;border-radius:99px;background:var(--acc)}
+.pk{margin:14px 0 20px}.pl{gap:28px clamp(20px,4vw,52px)}.pl .run{margin-top:12px}.pl .stk.pc .plot{margin-left:28px}.pl .stk.pc .ax{margin-left:28px}.pl h3.part{margin-bottom:6px}
+.pl tr.on>*{background:var(--soft)}.pl td{white-space:nowrap}.pl tbody th{padding-left:8px}.pl td:last-child{padding-right:8px}li.nx:hover strong{text-decoration:none}li.nx:hover em{scale:1}
+
 /* Lịch */
 .cal{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:clamp(3px,.6vw,8px);margin-top:16px}
 .cal>b{text-align:center;font-size:14px;color:var(--mute);font-weight:400}
@@ -265,6 +271,7 @@ dialog[open]{animation:pop .26s cubic-bezier(.22,.8,.3,1)}dialog[open]::backdrop
   .page{padding-bottom:calc(84px + env(safe-area-inset-bottom))}#v-ngay,#v-tong-quan{padding-bottom:calc(150px + env(safe-area-inset-bottom))}
   .ov3{grid-template-columns:minmax(0,1fr)}.alerts>div{grid-template-columns:minmax(0,1fr)}.alerts summary{flex-wrap:wrap}.alerts summary i{width:100%;padding-left:38px}.alerts[open] summary i{width:auto;padding:0}
   .pc.fcp .plot,.pc.stk .plot{height:210px;margin-left:50px}.pc.fcp .ax,.pc.stk .ax{margin-left:50px}.stk .plot button em{align-self:flex-start}
+  .sc .owes .debt:nth-child(2){border-top:1px solid var(--line);padding-top:13px}.pl th,.pl td{padding-left:6px;font-size:14px}.pl .stk .plot button em{font-size:12px;align-self:center}
   .goals{grid-template-columns:minmax(0,1fr)}.goals .dn{width:min(100%,240px);justify-self:center}.terms{grid-template-columns:repeat(3,minmax(0,1fr))}
   #open-entry,.new{display:block;position:fixed;z-index:3;inset:auto 16px calc(70px + env(safe-area-inset-bottom));width:auto;box-shadow:0 6px 20px rgb(30 52 48/.22)}
   #entry{display:none}
