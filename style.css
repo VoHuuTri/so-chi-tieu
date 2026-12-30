@@ -273,13 +273,15 @@ dialog[open]{animation:pop .26s cubic-bezier(.22,.8,.3,1)}dialog[open]::backdrop
   .pc.fcp .plot,.pc.stk .plot{height:210px;margin-left:50px}.pc.fcp .ax,.pc.stk .ax{margin-left:50px}.stk .plot button em{align-self:flex-start}
   .sc .owes .debt:nth-child(2){border-top:1px solid var(--line);padding-top:13px}.pl th,.pl td{padding-left:6px;font-size:14px}.pl .stk .plot button em{font-size:12px;align-self:center}
   .goals{grid-template-columns:minmax(0,1fr)}.goals .dn{width:min(100%,240px);justify-self:center}.terms{grid-template-columns:repeat(3,minmax(0,1fr))}
-  #open-entry,.new{display:block;position:fixed;z-index:3;inset:auto 16px calc(70px + env(safe-area-inset-bottom));width:auto;box-shadow:0 6px 20px rgb(30 52 48/.22)}
+  /* Nút tròn dấu +: chữ vẫn còn cho trình đọc màn hình, chỉ thu cỡ về 0 */
+  #open-entry,.new{display:grid;place-content:center;justify-items:center;position:fixed;z-index:3;inset:auto calc(16px + env(safe-area-inset-right)) calc(72px + env(safe-area-inset-bottom)) auto;width:56px;height:56px;padding:0;border-radius:50%;font-size:0;box-shadow:0 6px 20px rgb(30 52 48/.28)}
+  #open-entry::before,.new::before{content:'';width:22px;height:22px;background:linear-gradient(currentColor,currentColor) center/100% 2.5px no-repeat,linear-gradient(currentColor,currentColor) center/2.5px 100% no-repeat}
   #entry{display:none}
   .sheet #entry{display:block;position:fixed;z-index:6;inset:auto 0 0;border-radius:22px 22px 0 0;max-height:92dvh;overflow:auto;padding-bottom:calc(18px + env(safe-area-inset-bottom))}
   .sheet #shade{display:block;position:fixed;z-index:5;inset:0}
   .sheet{overflow:hidden}
   #entry-close{display:block}
-  #toast{bottom:calc(76px + env(safe-area-inset-bottom))}.fab #toast{bottom:calc(130px + env(safe-area-inset-bottom))}
+  #toast{bottom:calc(76px + env(safe-area-inset-bottom))}.fab #toast{bottom:calc(138px + env(safe-area-inset-bottom))}
 }
 @media(max-width:350px){nav{padding-inline:2px}nav a{padding-inline:2px;letter-spacing:-.03em}}
 @media(max-width:480px){.months button:nth-child(even) span{visibility:hidden}}
