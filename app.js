@@ -245,7 +245,11 @@
     if (t !== 'ngay') document.body.classList.remove('sheet');
     for (const a of $('nav').children) a.hash === '#' + t ? a.setAttribute('aria-current', 'page') : a.removeAttribute('aria-current');
     glide(link, $('nav').querySelector('[aria-current]'));
-    ({ 'tong-quan': renderOverview, ngay: renderDay, lich: renderCal, 'xu-huong': renderTrend, 'tien-do': renderProgress, tien: renderMoney, 'su-kien': renderEvents })[t]();
+    // Một phần vẽ hỏng thì vẫn giữ phần đã vẽ, và không để việc tải hay ghi sổ bị báo nhầm là thất bại
+    try { ({ 'tong-quan': renderOverview, ngay: renderDay, lich: renderCal, 'xu-huong': renderTrend, 'tien-do': renderProgress, tien: renderMoney, 'su-kien': renderEvents })[t](); } catch (e) {
+      console.error(e);
+      toast('Một phần của trang này không hiển thị được. Số liệu trong sheet vẫn an toàn.');
+    }
     animate(view, enter ? { enter: true, dir: lastTab ? Math.sign(VIEWS.indexOf(t) - VIEWS.indexOf(lastTab)) : 0 } : how, was);
     lastTab = t; drawn = place();
   }
@@ -262,6 +266,8 @@
   /* ---------- Ngày ---------- */
   /** Chi sinh hoạt của một ngày, không tính ví tháng và sự kiện */
   const livingOf = ({ raw: r }) => total(r.mb) + total(r.momo) + total(r.cash) - total(r.monthly) - total(r.eventAmt);
+  /** Còn được tiêu hôm nay, âm là đã vượt. Ô "Còn được tiêu" của sheet dừng ở 0 nên không cho biết đã vượt bao nhiêu. */
+  const leftNow = () => data.money.maxToday - data.money.spentToday;
   const dues = (d) => String(d.dueText || '').split(';').map((x) => x.trim()).filter(Boolean);
   let stripAt = null;
 
@@ -372,7 +378,7 @@
     const d = dayOf(date), i = data.days.indexOf(d), r = d.raw, isToday = date === data.today, living = livingOf(d), m = data.months[d.month];
     // Hôm nay lấy số của sheet, vì sheet trừ cả phần đã vượt những ngày trước
     const limit = isToday ? data.money.maxToday : d.budget;
-    const left = isToday ? data.money.leftToday : d.budget - living;
+    const left = isToday ? leftNow() : d.budget - living;
     const word = date < data.today ? (left < 0 ? 'Đã vượt ngân sách' : 'Còn dư') : isToday ? (left < 0 ? 'Hôm nay đã vượt' : 'Hôm nay còn được tiêu') : left < 0 ? 'Đã vượt' : 'Được tiêu';
 
     const rows = dayRows(d);
@@ -1075,8 +1081,8 @@
     // Trục ngang chỉ ghi hôm nay, ngày cuối và các ngày có khoản lớn, chừa chỗ để chữ không chồng nhau
     const marks = [], big = now.points.map((p, i) => [i, Math.max(0, ...p.parts.map((z) => (z[2] ? Math.abs(z[0]) : 0)))]).filter((z) => z[1] >= 5e5).sort((p, q) => q[1] - p[1]).map((z) => z[0]);
     for (const i of [0, ...big, n - 1]) { const near = Math.min(9, ...marks.map((z) => Math.abs(z.i - i) / n)); if (near * 100 >= 5.5) marks.push({ i, minor: near * 100 < 13 }); }
-    const tip = (p, i) => `${dayName(p.date)}: còn ${vnd(p.value)}, ${turn(p.diff)} so với ${i ? 'hôm trước' : 'hiện giờ'}. ${upper(p.parts.map(([v, why, , more]) => `${why} ${signed(v)}${more ? ` (${more})` : ''}`).join('; '))}`;
-    const card = (p, i) => `<b>${dayName(p.date)}: còn ${vnd(p.value)}</b><span class="${p.diff < 0 ? 'red' : 'ok'}">${upper(turn(p.diff))} so với ${i ? 'hôm trước' : 'hiện giờ'}</span><ul>${p.parts.map(([v, why, , more]) => `<li><span>${esc(upper(why))}${more ? `<small>${esc(more)}</small>` : ''}</span><b>${signed(v)}</b></li>`).join('')}</ul>`;
+    const tip = (p, i) => `${dayName(p.date)}: còn ${vnd(p.value)}, ${turn(p.diff)} so với ${i ? 'hôm trước' : 'hiện giờ'}. ${upper(p.parts.map(([v, why, , more]) => `${why} ${signed(v)}${more ? ` (${more})` : ''}`).join('; ')) || NONE}`;
+    const card = (p, i) => `<b>${dayName(p.date)}: còn ${vnd(p.value)}</b><span class="${p.diff < 0 ? 'red' : 'ok'}">${upper(turn(p.diff))} so với ${i ? 'hôm trước' : 'hiện giờ'}</span><ul>${p.parts.map(([v, why, , more]) => `<li><span>${esc(upper(why))}${more ? `<small>${esc(more)}</small>` : ''}</span><b>${signed(v)}</b></li>`).join('') || `<li><span>${NONE}</span></li>`}</ul>`;
     const drop = now.points.reduce((a, p, i, all) => (p.diff < all[a].diff ? i : a), 0);
     return { list, now, base, active, tips: now.points.map(tip), cards: now.points.map(card), why: whyList(now, active), chart: `<figure class="run pc fcp"><div class="plot" tabindex="0" role="slider" aria-label="Ngày trong dự báo" aria-valuemin="1" aria-valuemax="${n}" aria-valuenow="1" aria-valuetext="${esc(tip(now.points[0], 0))}">
         ${Array.from({ length: Math.round((hi - lo) / step) + 1 }, (_, i) => lo + i * step).map((t) => `<span class="tick ${Math.round(t) ? '' : 'zero'}" style="bottom:${(t - lo) / (hi - lo || 1) * 100}%"><em>${Math.round(t) ? tr(t) : 0}</em></span>`).join('')}
@@ -1088,7 +1094,8 @@
         <figcaption class="hint">Kéo ngang trên biểu đồ để xem vì sao ví tăng, giảm từng ngày.${now.points[drop].diff < 0 ? ` Ngày giảm nhiều nhất:<br>${card(now.points[drop], drop)}` : ''}</figcaption></figure>` };
   }
 
-  const upper = (t) => t[0].toUpperCase() + t.slice(1);
+  const upper = (t) => t.charAt(0).toUpperCase() + t.slice(1);
+  const NONE = 'Không có khoản nào'; // ngày đã tiêu hết ngân sách và không có khoản riêng
   const turn = (n) => (Math.round(n) ? `${n < 0 ? 'giảm' : 'tăng'} ${vnd(Math.abs(n))}` : 'không đổi');
   /** Mỗi ngày có khoản riêng là một dòng; các ngày liền nhau chỉ có khoản hằng ngày giống nhau thì gộp lại. Cộng các dòng ra đúng số cuối. */
   function whyList(path, active) {
@@ -1102,7 +1109,7 @@
     const amount = (n) => (n > 0 ? '+' : '') + tr(n, Math.abs(n) < 1e6 ? 1 : 2);
     return `<p class="hint">Bắt đầu từ ${vnd(data.money.wallet)} đang có trong ví${active ? ', đã tính các thay đổi đang thử' : ''}.</p>
       <ul class="why">${rows.map((r) => `<li data-from="${r.from}" data-to="${r.to}"><span class="when">${r.a === r.b ? dm(r.a) : `${r.a.slice(5, 7) === r.b.slice(5, 7) ? +r.a.slice(8) : dm(r.a)}–${dm(r.b)}`}</span>
-        <span>${r.parts.length ? esc(upper(r.parts.map((x) => x[1] + (r.parts.length > 1 ? ' ' + amount(x[0]) : '')).join(', '))) : 'Không có khoản nào'}${r.parts.filter((x) => x[3]).map((x) => `<small>${esc(x[3])}</small>`).join('')}</span>
+        <span>${r.parts.length ? esc(upper(r.parts.map((x) => x[1] + (r.parts.length > 1 ? ' ' + amount(x[0]) : '')).join(', '))) : NONE}${r.parts.filter((x) => x[3]).map((x) => `<small>${esc(x[3])}</small>`).join('')}</span>
         <b class="${r.diff < 0 ? 'red' : 'ok'}">${amount(r.diff)}</b><span class="left ${r.value < 0 ? 'red' : ''}">còn ${tr(r.value, Math.abs(r.value) < 1e6 ? 1 : 2)}</span></li>`).join('')}</ul>`;
   }
 
@@ -1289,7 +1296,7 @@
       <div class="ov3"><div class="cd have"><h2>Tài sản đang có</h2><p class="big">${vnd(w.total)}</p>
           <ul class="list">${data.accounts.map((a) => `<li class="${a.balance ? '' : 'mute'}"><span>${esc(a.name)}</span><span>${vnd(a.balance)}</span></li>`).join('')}</ul>
           <div class="part"><div class="vs">${[['Đang có', w.total, ''], ['Đang nợ, theo giá tất toán', w.debt, 'owe']].map(([n, v, c]) => `<div class="row"><span>${n}</span><b>${tr(v)}</b></div><div class="bar"><i class="${c}" style="width:${Math.max(0, v) / Math.max(w.total, w.debt, 1) * 100}%"></i></div>`).join('')}</div>
-          <div class="row"><span>${w.leftToday < 0 ? 'Hôm nay đã vượt' : 'Hôm nay còn được tiêu'}</span><b class="${w.leftToday < 0 ? 'red' : ''}">${vnd(Math.abs(w.leftToday))}</b></div>
+          <div class="row"><span>${leftNow() < 0 ? 'Hôm nay đã vượt' : 'Hôm nay còn được tiêu'}</span><b class="${leftNow() < 0 ? 'red' : ''}">${vnd(Math.abs(leftNow()))}</b></div>
           <div class="row"><span>Tài sản ròng ước tính</span><b class="${w.net < 0 ? 'red' : ''}">${vnd(w.net)}</b></div></div></div>
         <div class="cd"><h2>Tiền đã đi đâu</h2>${k ? `<div class="seg sm" role="radiogroup" aria-label="Khoảng thời gian">${[[0, `Tháng ${esc(m.name.replace(/^T/, ''))}`], [1, `Từ ${dm(data.days[0].date)}`]].map(([v, t]) => `<label><input type="radio" name="scope" value="${v}" ${!!v === spendAll ? 'checked' : ''}><span>${t}</span></label>`).join('')}</div>` : ''}
           ${pie(spend, 'Tiền đã chi', k && !spendAll ? `trong ${m.name}` : `từ ${dm(data.days[0].date)}`)}${spend.length ? '' : '<p class="mute">Chưa ghi khoản chi nào.</p>'}</div>
